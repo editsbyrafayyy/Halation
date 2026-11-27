@@ -11,7 +11,9 @@ import android.graphics.text.LineBreaker
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 // Original placeholder lines (not from any real song).
@@ -29,12 +31,49 @@ val PLACEHOLDER_LYRICS = listOf(
 /**
  * The current line as it appears ON the glass: a padded bitmap plus two blurred
  * masks (wide glow, tight shadow). All three are shaders in the bitmap's own
- * pixel space; the shader places them with `lyricOrigin`.
+ * pixel space; the shader places them with `lyricOrigin`. The layout is kept so
+ * the word highlight can find where each character sits.
  */
-class FrontLine(val bitmap: Bitmap, glow: Bitmap, shadow: Bitmap, val textWidth: Float, val textHeight: Float) {
+class FrontLine(
+    val bitmap: Bitmap,
+    glow: Bitmap,
+    shadow: Bitmap,
+    val layout: StaticLayout?,
+    val pad: Float,
+    val textWidth: Float,
+    val textHeight: Float,
+) {
     val textShader = decal(bitmap, bitmap)
     val glowShader = decal(glow, bitmap)
     val shadowShader = decal(shadow, bitmap)
+
+    /** Bottom edge of each of the first four rows, in bitmap pixels (huge = no such row). */
+    val rowEdges = FloatArray(4) { r ->
+        if (layout != null && r < layout.lineCount - 1) layout.getLineBottom(r) + pad else 1e5f
+    }
+
+    /**
+     * Where the "sung so far" edge is for a fractional character offset:
+     * (row, x in bitmap pixels). Row -1 = nothing sung yet, 99 = all sung.
+     */
+    fun sweepAt(char: Float): Pair<Float, Float> {
+        val l = layout ?: return 99f to 0f
+        if (char < 0f) return -1f to 0f
+        if (char >= l.text.length) return 99f to 0f
+        val c = floor(char).toInt()
+        val row = l.getLineForOffset(c)
+        val x0 = l.getPrimaryHorizontal(c)
+        val x1 = if (c + 1 < l.getLineEnd(row)) l.getPrimaryHorizontal(c + 1) else l.getLineRight(row)
+        return row.toFloat() to (x0 + (x1 - x0) * (char - c)) + pad
+    }
+
+    companion object {
+        /** Stand-in while a line's real front is still being rendered. */
+        val EMPTY by lazy {
+            val b = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            FrontLine(b, b, b, null, 0f, 1f, 1f)
+        }
+    }
 }
 
 /** A shader for `src`, stretched to `target`'s size, transparent outside it. */
@@ -49,8 +88,9 @@ private fun decal(src: Bitmap, target: Bitmap) =
 /**
  * Lays out the lyric lines for one screen size and moves them.
  *
- * `pos` is a continuous, ever-increasing line counter: 2.0 = line 2 is current,
- * 2.5 = halfway to line 3. Lines loop, so 10.0 with 8 lines = line 2 again.
+ * `pos` is a continuous line counter: 2.0 = line 2 is current, 2.5 = halfway
+ * to line 3. With `loop` (the idle demo) it keeps increasing and lines wrap
+ * round, so 10.0 with 8 lines = line 2 again. Songs don't loop.
  * From `pos` we derive each line's distance `d` from the focus (negative =
  * above, already sung), and from `d` its size, fade, and whether it's on the glass.
  *
@@ -60,27 +100,40 @@ private fun decal(src: Bitmap, target: Bitmap) =
  * Positions don't snap to their targets: each line follows on its own spring,
  * lines further below a little lazier, so a scroll ripples down the list.
  *
- * Heavy (renders every front line up front): build it off the main thread.
+ * Images are rendered only near the current line: call prepare() off the main
+ * thread, then keepOnly().
  */
-class LyricSheet(texts: List<String>, private val width: Int, height: Int, typeface: Typeface) {
+class LyricSheet(
+    private val texts: List<String>,
+    private val width: Int,
+    height: Int,
+    private val typeface: Typeface,
+    private val weight: Int,
+    private val loop: Boolean,
+) {
     private val textWidth = (width * 0.84f).toInt()
     private val gap = width * 0.05f
 
     /** The focus: where the current line's centre sits. */
     val focusY = height * 0.45f
 
-    private val paints = texts.map { paint(typeface) }
-    private val layouts = texts.mapIndexed { i, t -> layout(t, paints[i]) }
-    val front = layouts.map(::renderFront)
+    private val layouts = texts.map { layout(it, paint()) }  // main thread only
     val size = texts.size
 
-    // Spring state: displayed centre y and velocity per line.
+    private val fronts = ConcurrentHashMap<Int, FrontLine>()
+    private val behinds = ConcurrentHashMap<Int, Bitmap>()   // alpha-only text images
+    private val maskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+
+    // Spring state and per-frame scratch arrays (reused: no allocation per frame).
     private val ys = FloatArray(size) { Float.NaN }
     private val vs = FloatArray(size)
+    private val ds = FloatArray(size)
+    private val targets = FloatArray(size)
+    private val order = IntArray(size) { it }
 
-    private fun paint(typeface: Typeface) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+    private fun paint() = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         this.typeface = typeface
-        fontVariationSettings = "'wght' 800"  // Unbounded is variable: 200..900
+        fontVariationSettings = "'wght' $weight"  // Unbounded is variable: 200..900
         textSize = width * 0.118f
         letterSpacing = -0.02f
         color = 0xFFFFFFFF.toInt()
@@ -95,6 +148,30 @@ class LyricSheet(texts: List<String>, private val width: Int, height: Int, typef
             .setIncludePad(false)
             .build()
 
+    // ---- Images near the current line ----
+
+    /** The on-glass version of line `i`, if it has been prepared. */
+    fun frontOrNull(i: Int): FrontLine? = fronts[i]
+
+    private fun wrapIndex(i: Int) = if (loop) ((i % size) + size) % size else i
+
+    /** Renders line `i`'s behind-glass image, and on-glass version if `front`. Slow: call off the main thread. */
+    fun prepare(i: Int, front: Boolean) {
+        val k = wrapIndex(i)
+        if (k !in 0 until size) return
+        // Fresh paint + layout: the main thread may be drawing the shared ones.
+        if (front && !fronts.containsKey(k)) fronts[k] = renderFront(layout(texts[k], paint()))
+        if (!behinds.containsKey(k)) behinds[k] = renderBehind(layout(texts[k], paint()))
+    }
+
+    /** Frees images of lines outside these ranges. */
+    fun keepOnly(frontRange: IntRange, behindRange: IntRange) {
+        val keepFront = frontRange.map(::wrapIndex).toSet()
+        val keepBehind = behindRange.map(::wrapIndex).toSet()
+        fronts.keys.retainAll(keepFront)
+        behinds.keys.retainAll(keepBehind)
+    }
+
     private fun renderFront(layout: StaticLayout): FrontLine {
         val pad = (width * 0.12f).roundToInt()  // room for the glow around the text
         val bmp = Bitmap.createBitmap(layout.width + 2 * pad, layout.height + 2 * pad, Bitmap.Config.ARGB_8888)
@@ -102,11 +179,23 @@ class LyricSheet(texts: List<String>, private val width: Int, height: Int, typef
         val glow = CoverBlur.blur(bmp, width = bmp.width / 5, radius = 4)
         val shadow = CoverBlur.blur(bmp, width = bmp.width / 3, radius = 2)
         val widest = (0 until layout.lineCount).maxOf { layout.getLineWidth(it) }
-        return FrontLine(bmp, glow, shadow, widest, layout.height.toFloat())
+        return FrontLine(bmp, glow, shadow, layout, pad.toFloat(), widest, layout.height.toFloat())
     }
 
-    /** Distance of line `i` from the focus, wrapped into -size/2 ..< size/2. */
+    /**
+     * Behind-glass lines are drawn from a pre-rendered alpha image, not as text:
+     * they change size every frame while moving, and drawing text at a new size
+     * means re-rasterising every letter. Scaling an image is free on the GPU.
+     */
+    private fun renderBehind(layout: StaticLayout): Bitmap =
+        Bitmap.createBitmap(layout.width, layout.height.coerceAtLeast(1), Bitmap.Config.ALPHA_8)
+            .also { layout.draw(Canvas(it)) }
+
+    // ---- Motion ----
+
+    /** Distance of line `i` from the focus (when looping, wrapped into -size/2 ..< size/2). */
     fun distance(pos: Float, i: Int): Float {
+        if (!loop) return i - pos
         var d = (i - pos) % size
         if (d < -size / 2f) d += size
         if (d >= size / 2f) d -= size
@@ -114,7 +203,8 @@ class LyricSheet(texts: List<String>, private val width: Int, height: Int, typef
     }
 
     /** The line that is (or is becoming) the one on the glass. */
-    fun frontIndex(pos: Float) = ((pos.roundToInt() % size) + size) % size
+    fun frontIndex(pos: Float) =
+        if (loop) wrapIndex(pos.roundToInt()) else pos.roundToInt().coerceIn(0, size - 1)
 
     /**
      * 1 = fully on the glass, 0 = fully behind it. The old line sinks before the
@@ -128,41 +218,52 @@ class LyricSheet(texts: List<String>, private val width: Int, height: Int, typef
     /** Size relative to full: 1 at the focus, 0.63 one line away, smaller further out. */
     fun scale(d: Float) = lerp(1f, 0.63f, smoothstep(0f, 1f, abs(d))) * lerp(1f, 0.85f, depth(d))
 
-    /** Where each line's centre should be at `pos`: stacked by size, focus at focusY. */
-    private fun targets(pos: Float): FloatArray {
-        val ds = FloatArray(size) { distance(pos, it) }
-        val order = (0 until size).sortedBy { ds[it] }
-        val centers = FloatArray(size)
+    /** Fills `targets`: where each line's centre should be at `pos`, stacked by size, focus at focusY. */
+    private fun computeTargets(pos: Float) {
+        for (i in 0 until size) ds[i] = distance(pos, i)
+        if (loop) {  // sort lines top-to-bottom (insertion sort: tiny list, no allocation)
+            for (j in 1 until size) {
+                val v = order[j]
+                var k = j - 1
+                while (k >= 0 && ds[order[k]] > ds[v]) { order[k + 1] = order[k]; k-- }
+                order[k + 1] = v
+            }
+        }
         var y = 0f
-        for (i in order) {
+        var a = -1
+        var b = -1
+        for (n in 0 until size) {
+            val i = order[n]
             val s = scale(ds[i])
             val h = layouts[i].height * s
-            centers[i] = y + h / 2f
+            targets[i] = y + h / 2f
             y += h + gap * s
+            if (ds[i] <= 0f) a = i else if (b < 0) b = i
         }
         // The focus lies between the last line above it and the first below it.
-        val a = order.last { ds[it] <= 0f }
-        val b = order.firstOrNull { ds[it] > 0f } ?: a
-        val f = if (a == b) centers[a] else lerp(centers[a], centers[b], -ds[a] / (ds[b] - ds[a]))
-        for (i in 0 until size) centers[i] += focusY - f
-        return centers
+        val f = when {
+            a < 0 -> targets[b]
+            b < 0 -> targets[a]
+            else -> lerp(targets[a], targets[b], -ds[a] / (ds[b] - ds[a]))
+        }
+        for (i in 0 until size) targets[i] += focusY - f
     }
 
     /** Advances the springs by `dt` seconds. Returns true while anything is still moving. */
     fun step(pos: Float, dt: Float): Boolean {
-        val target = targets(pos)
+        computeTargets(pos)
         var moving = false
         for (i in 0 until size) {
-            val far = abs(target[i] - ys[i]) > layouts[i].height * 2f
+            val far = abs(targets[i] - ys[i]) > layouts[i].height * 2f
             if (ys[i].isNaN() || far) {  // first frame, or wrapped round the loop (invisible)
-                ys[i] = target[i]; vs[i] = 0f; moving = true; continue
+                ys[i] = targets[i]; vs[i] = 0f; moving = true; continue
             }
-            val d = distance(pos, i)
+            val d = ds[i]
             // Critically damped spring; lines below the focus a bit lazier.
             val w = if (d > 0f) 14f / (1f + 0.35f * d) else 14f / (1f + 0.15f * -d)
-            vs[i] += (w * w * (target[i] - ys[i]) - 2f * w * vs[i]) * dt
+            vs[i] += (w * w * (targets[i] - ys[i]) - 2f * w * vs[i]) * dt
             ys[i] += vs[i] * dt
-            if (abs(target[i] - ys[i]) > 0.25f || abs(vs[i]) > 0.25f) moving = true
+            if (abs(targets[i] - ys[i]) > 0.25f || abs(vs[i]) > 0.25f) moving = true
         }
         return moving
     }
@@ -176,16 +277,22 @@ class LyricSheet(texts: List<String>, private val width: Int, height: Int, typef
             val d = distance(pos, i)
             val alpha = lerp(0.85f, 0.15f, depth(d)) *
                 (1f - frontness(d)) *
-                (1f - smoothstep(3f, 3.6f, abs(d)))  // fade out before looping round
+                (1f - smoothstep(3f, 3.6f, abs(d)))  // fade out before the edge / loop seam
             if (alpha < 0.01f) continue
             val layout = layouts[i]
             val s = scale(d)
-            paints[i].alpha = (alpha * 255).roundToInt()
             canvas.save()
             canvas.translate(width / 2f, centerY(i))
             canvas.scale(s, s)
             canvas.translate(-layout.width / 2f, -layout.height / 2f)
-            layout.draw(canvas)
+            val img = behinds[i]
+            if (img != null) {
+                maskPaint.alpha = (alpha * 255).roundToInt()
+                canvas.drawBitmap(img, 0f, 0f, maskPaint)
+            } else {  // not rendered yet: draw the text directly this once
+                layout.paint.alpha = (alpha * 255).roundToInt()
+                layout.draw(canvas)
+            }
             canvas.restore()
         }
     }
@@ -204,4 +311,38 @@ fun easeOutBack(x: Float): Float {
     val c3 = c1 + 1f
     val u = x - 1f
     return 1f + c3 * u * u * u + c1 * u * u
+}
+
+/**
+ * Word-by-word timing for one line, estimated when LRCLIB has no exact word
+ * timing: the line's time is shared out by word length.
+ */
+fun estimateWords(text: String, startMs: Long, nextMs: Long?): List<Word> {
+    val spans = Regex("""\S+""").findAll(text).map { it.range.first to it.range.last + 1 }.toList()
+    if (spans.isEmpty()) return emptyList()
+    val chars = spans.sumOf { it.second - it.first }.coerceAtLeast(1)
+    // Lines usually finish before the next starts; cap long gaps (instrumental breaks).
+    val budget = ((nextMs ?: (startMs + 4000)) - startMs).coerceAtLeast(400)
+        .coerceAtMost(chars * 90L + 800) * 9 / 10
+    var t = startMs
+    return spans.map { (a, b) ->
+        Word(a, b, t).also { t += budget * (b - a) / chars }
+    }
+}
+
+/**
+ * The fractional character offset sung so far at `ms`: -1 before the first word,
+ * the line length once it's done. Within a word it fills gradually.
+ */
+fun sungChars(words: List<Word>, endMs: Long?, lineLength: Int, ms: Long): Float {
+    if (words.isEmpty()) return lineLength.toFloat()
+    if (ms < words[0].ms) return -1f
+    var k = words.size - 1
+    while (k > 0 && words[k].ms > ms) k--
+    val w = words[k]
+    val wordEnd = if (k + 1 < words.size) words[k + 1].ms
+        else endMs ?: (w.ms + 120L * (w.end - w.start) + 200)
+    if (k == words.size - 1 && ms >= wordEnd) return lineLength.toFloat()
+    val f = ((ms - w.ms).toFloat() / (wordEnd - w.ms).coerceAtLeast(1)).coerceIn(0f, 1f)
+    return w.start + f * (w.end - w.start)
 }
