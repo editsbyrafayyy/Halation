@@ -1,0 +1,217 @@
+// Rain on glass.
+// Adapted from "Heartfelt" by Martijn Steinrucken (BigWings), 2017
+//   https://www.shadertoy.com/view/ltffzl
+// License: CC BY-NC-SA 3.0. Personal, non-commercial use only; keep this credit.
+//
+// Changes from the original:
+//   - GLSL -> AGSL (no #define, float2/float3 types, half4 main, shader.eval()).
+//   - Removed the heart animation, zoom pulsing and lightning.
+//   - The original blurs with texture mipmaps; AGSL has none, so the app passes
+//     two images instead: `sharp` (the cover) and `blurred` (made once on the CPU).
+//   - Flipped Y, because Android's y axis points down and Shadertoy's points up.
+//   - Rain amount is a uniform driven by a slider.
+//   - Added a frosted-glass layer (scatter, milky tint, patchy thickness, grain,
+//     glints) that drops and trails melt through. Specular highlight on drops.
+//   - Current lyric line composited on the glass with a dark halo and a warm
+//     film-style glow (halation).
+
+uniform float2 iResolution;  // canvas size in pixels
+uniform float iTime;         // seconds since start
+uniform float rainAmount;    // 0 = dry glass, 1 = downpour
+uniform float frost;         // 0 = clear glass, 1 = heavy frost
+uniform shader sharp;        // the scene behind the glass (cover + lyrics), sharp
+uniform shader blurred;      // the same scene, heavily blurred
+uniform shader lyric;        // current lyric line, transparent background
+uniform shader lyricGlow;    // same line blurred, white-on-black: a glow mask
+
+// ---- Pseudo-random numbers: same input -> same "random" output ----
+float3 N13(float p) {
+    float3 p3 = fract(float3(p) * float3(.1031, .11369, .13787));
+    p3 += dot(p3, p3.yzx + 19.19);
+    return fract(float3((p3.x + p3.y) * p3.z, (p3.x + p3.z) * p3.y, (p3.y + p3.z) * p3.x));
+}
+
+float N(float t) {
+    return fract(sin(t * 12345.564) * 7658.76);
+}
+
+// 2D -> 1D hash without sin() (stable at large pixel coordinates). Dave Hoskins.
+float hash12(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * .1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+// Smooth random hills, 0..1.
+float vnoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3. - 2. * f);
+    return mix(mix(hash12(i), hash12(i + float2(1., 0.)), u.x),
+               mix(hash12(i + float2(0., 1.)), hash12(i + float2(1., 1.)), u.x), u.y);
+}
+
+// Layered noise: big blotches plus finer detail. Used for patchy frost.
+float fbm(float2 p) {
+    float v = 0.;
+    float a = .5;
+    for (int i = 0; i < 4; i++) {
+        v += a * vnoise(p);
+        p *= 2.03;
+        a *= .5;
+    }
+    return v;
+}
+
+// Ramps up fast, falls slowly: drives a drop's "stick, then slide" motion.
+float Saw(float b, float t) {
+    return smoothstep(0., b, t) * smoothstep(1., b, t);
+}
+
+// One layer of big sliding drops with trails.
+// Returns (drop mask, trail mask).
+float2 DropLayer2(float2 uv, float t) {
+    float2 UV = uv;
+
+    uv.y += t * 0.75;
+    float2 a = float2(6., 1.);
+    float2 grid = a * 2.;
+    float2 id = floor(uv * grid);
+
+    float colShift = N(id.x);
+    uv.y += colShift;
+
+    id = floor(uv * grid);
+    float3 n = N13(id.x * 35.2 + id.y * 2376.1);
+    float2 st = fract(uv * grid) - float2(.5, 0.);
+
+    float x = n.x - .5;
+
+    float y = UV.y * 20.;
+    float wiggle = sin(y + sin(y));
+    x += wiggle * (.5 - abs(x)) * (n.z - .5);
+    x *= .7;
+    float ti = fract(t + n.z);
+    y = (Saw(.85, ti) - .5) * .9 + .5;
+    float2 p = float2(x, y);
+
+    float d = length((st - p) * a.yx);
+    float mainDrop = smoothstep(.4, .0, d);
+
+    float r = sqrt(smoothstep(1., y, st.y));
+    float cd = abs(st.x - x);
+    float trail = smoothstep(.23 * r, .15 * r * r, cd);
+    float trailFront = smoothstep(-.02, .02, st.y - y);
+    trail *= trailFront * r * r;
+
+    y = fract(UV.y * 10.) + (st.y - .5);
+    float dd = length(st - float2(x, y));
+    float droplets = smoothstep(.3, 0., dd);
+    float m = mainDrop + droplets * r * trailFront;
+
+    return float2(m, trail);
+}
+
+// Tiny drops that appear and fade without moving.
+float StaticDrops(float2 uv, float t) {
+    uv *= 40.;
+
+    float2 id = floor(uv);
+    uv = fract(uv) - .5;
+    float3 n = N13(id.x * 107.45 + id.y * 3543.654);
+    float2 p = (n.xy - .5) * .7;
+    float d = length(uv - p);
+
+    float fade = Saw(.025, fract(t + n.z));
+    return smoothstep(.3, 0., d) * fract(n.z * 10.) * fade;
+}
+
+// All layers combined. Returns (drop mask, trail mask).
+float2 Drops(float2 uv, float t, float l0, float l1, float l2) {
+    float s = StaticDrops(uv, t) * l0;
+    float2 m1 = DropLayer2(uv, t) * l1;
+    float2 m2 = DropLayer2(uv * 1.85, t) * l2;
+
+    float c = s + m1.x + m2.x;
+    c = smoothstep(.3, 1., c);
+
+    return float2(c, max(m1.y * l0, m2.y * l1));
+}
+
+half4 main(float2 fragCoord) {
+    // Work in Shadertoy's y-up space so the rain math is unchanged.
+    float2 fc = float2(fragCoord.x, iResolution.y - fragCoord.y);
+    float2 uv = (fc - .5 * iResolution) / iResolution.y;  // centred, height = 1
+    float2 UV = fc / iResolution;                          // 0..1 on both axes
+
+    float t = iTime * .2;
+    uv *= .7;  // drop size: smaller number = bigger drops
+
+    float staticDrops = smoothstep(-.5, 1., rainAmount) * 2.;
+    float layer1 = smoothstep(.25, .75, rainAmount);
+    float layer2 = smoothstep(.0, .5, rainAmount);
+
+    // Drop shape, plus two nearby samples to get its slope (normal).
+    // The slope is what bends the image behind a drop, i.e. refraction.
+    float2 c = Drops(uv, t, staticDrops, layer1, layer2);
+    float2 e = float2(.001, 0.);
+    float cx = Drops(uv + e, t, staticDrops, layer1, layer2).x;
+    float cy = Drops(uv + e.yx, t, staticDrops, layer1, layer2).x;
+    float2 n = float2(cx - c.x, cy - c.x);
+
+    // Where the frost survives: 1 = frosted, 0 = melted clear.
+    // Drops clear it fully, trails mostly.
+    float dropMask = smoothstep(.1, .2, c.x);
+    float glass = mix(1. - c.y * .85, 0., dropMask);
+
+    // Bend the lookup by the slope, then go back to Android's y-down pixels.
+    float2 samplePos = float2(UV.x + n.x, 1. - (UV.y + n.y)) * iResolution;
+    float3 clearCol = float3(sharp.eval(samplePos).rgb);
+
+    // ---- Frost ----
+    // Thickness varies: blotchy, heavier at the edges and along the bottom
+    // where condensation collects.
+    float patches = fbm(fragCoord / 260.);
+    float edge = smoothstep(.25, .75, length(UV - .5) * 1.2);
+    float bottom = smoothstep(.35, 0., UV.y);
+    float thickness = clamp(frost * (.55 + (patches - .5) * .9 + edge * .35 + bottom * .2), 0., 1.);
+
+    // Frosted glass scatters light: each pixel sees a slightly random nearby
+    // point. Thin frost = grainy but readable, thick frost = smooth haze.
+    float2 jitter = (float2(hash12(fragCoord), hash12(fragCoord + 71.7)) - .5)
+                    * mix(2., 22., thickness);
+    float3 scattered = float3(sharp.eval(samplePos + jitter).rgb);
+    float3 haze = float3(blurred.eval(samplePos).rgb);
+    float3 frosted = mix(scattered, haze, smoothstep(.15, .85, thickness));
+
+    frosted = frosted * (1. - .22 * thickness) + float3(.80, .86, .95) * (.20 * thickness);  // milky ice
+    frosted *= 1. + (vnoise(fragCoord / 3.) - .5) * .10 * thickness;                       // crystal grain
+    float g = hash12(floor(fragCoord / 2.));
+    frosted += step(.9975, g) * thickness * (.5 + .5 * sin(iTime * 1.5 + g * 80.)) * .35;  // glints
+
+    float3 col = mix(clearCol, frosted, glass);
+
+    // ---- Drops catch the light ----
+    // Light from the top-left: slopes facing it get a highlight, plus a faint
+    // dark rim where the drop edge bends light away.
+    float spec = clamp(dot(n, normalize(float2(-1., 1.))) * 60., 0., 1.);
+    col += spec * spec * .35 * dropMask;
+    float rim = dropMask - smoothstep(.3, .6, c.x);
+    col *= 1. - rim * .15;
+
+    col *= mix(float3(1.), float3(.8, .9, 1.3), .35);  // cool, rainy tint
+    float2 v = UV - .5;
+    col *= 1. - dot(v, v);                             // vignette
+
+    // ---- Current lyric line, on the glass ----
+    // It sits in front of the frost so it stays readable; drops on the glass
+    // still bend it a little as they pass.
+    float2 lyricPos = fragCoord + float2(n.x, -n.y) * iResolution * .6;
+    half4 ly = lyric.eval(lyricPos);
+    float glow = clamp(float(lyricGlow.eval(fragCoord).r) * 2.2, 0., 1.);
+    col *= 1. - glow * .55;                             // dark halo: contrast on any cover
+    col = col * (1. - float(ly.a)) + float3(ly.rgb);    // the text (premultiplied alpha)
+    col += glow * glow * float3(1., .55, .35) * .18;    // halation: warm film glow
+
+    return half4(half3(col), 1.);
+}
