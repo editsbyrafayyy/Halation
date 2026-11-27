@@ -4,7 +4,9 @@
 
 A cinematic Android companion for Spotify: synced lyrics on rain-streaked glass, living album art, and the playlist tools the official app is missing.
 
-Status: prototype. A placeholder background and lyrics behind frosted, rain-covered glass, with an FPS / HDR readout.
+Status: prototype. Placeholder covers and lyrics behind frosted, rain-covered glass. The current line bulges out of the glass, and lines transition with a focus pull. Colours follow the cover. Tilting the phone moves the light and gives parallax.
+
+Controls: tap to switch cover, long-press for tuning sliders and FPS/HDR readout.
 
 Requires Android 13 or newer.
 
@@ -20,12 +22,14 @@ USB debugging on:  adb install -r app/build/outputs/apk/debug/app-debug.apk
 Or send the APK to the phone (e.g. LocalSend) and open it.
 
 ## Files
-- app/src/main/res/raw/rain.agsl        the shader (adapted from "Heartfelt" by BigWings, CC BY-NC-SA 3.0)
-- app/src/main/java/dev/halation/MainActivity.kt   screen, frame clock, FPS/HDR overlay
-- app/src/main/java/dev/halation/Scene.kt          the picture behind the glass: cover + lyrics
-- app/src/main/java/dev/halation/CoverBlur.kt      makes the blurred (haze) version of that picture
-- app/src/main/res/drawable-nodpi/cover.jpg         placeholder background (generated night-city bokeh)
-- app/src/main/res/font/unbounded.ttf               lyric font
+- app/src/main/res/raw/rain.agsl                    the glass shader (rain adapted from "Heartfelt" by BigWings, CC BY-NC-SA 3.0)
+- app/src/main/java/dev/halation/MainActivity.kt   screen: layers, animation, gestures, controls
+- app/src/main/java/dev/halation/Lyrics.kt         lyric layout and transition maths
+- app/src/main/java/dev/halation/Grade.kt          colours pulled from the cover
+- app/src/main/java/dev/halation/Tilt.kt           gyroscope (gravity sensor) tilt
+- app/src/main/java/dev/halation/CoverBlur.kt      cheap CPU blur for the lyric glow/shadow masks
+- app/src/main/res/drawable-nodpi/cover_*.jpg      placeholder backgrounds (generated bokeh)
+- app/src/main/res/font/unbounded.ttf              lyric font
 
 ## License
 Code: MIT (see LICENSE).
