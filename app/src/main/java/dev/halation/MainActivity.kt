@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
 
         val agsl = resources.openRawResource(R.raw.rain).bufferedReader().use { it.readText() }
         val cover = BitmapFactory.decodeResource(resources, R.drawable.cover)
-        val typeface = resources.getFont(R.font.manrope)
+        val typeface = resources.getFont(R.font.unbounded)
 
         setContent { RainScreen(agsl, cover, typeface) }
     }
@@ -67,6 +67,7 @@ fun RainScreen(agsl: String, cover: Bitmap, typeface: Typeface) {
     var fps by remember { mutableIntStateOf(0) }
     var rain by remember { mutableFloatStateOf(0.7f) }
     var frost by remember { mutableFloatStateOf(0.75f) }
+    var bulge by remember { mutableFloatStateOf(0.3f) }
 
     // Clock: ticks once per display frame. Also counts frames for the FPS readout.
     LaunchedEffect(Unit) {
@@ -102,16 +103,23 @@ fun RainScreen(agsl: String, cover: Bitmap, typeface: Typeface) {
                     )
                     val blurred = CoverBlur.blur(frame.behind)
                     val glow = CoverBlur.blur(frame.front, width = 216, radius = 4)
+                    val shadowMask = CoverBlur.blur(frame.front, width = 360, radius = 2)
                     shader.setInputShader("sharp", frame.behind.centerCropShader(size))
                     shader.setInputShader("blurred", blurred.centerCropShader(size))
                     shader.setInputShader("lyric", frame.front.centerCropShader(size))
                     shader.setInputShader("lyricGlow", glow.centerCropShader(size))
+                    shader.setInputShader("lyricShadow", shadowMask.centerCropShader(size))
+                    // The dome is a bit bigger than the text so the edges curve away gently.
+                    val b = frame.currentBounds
+                    shader.setFloatUniform("lyricCenter", b.centerX(), b.centerY())
+                    shader.setFloatUniform("lyricRadius", b.width() / 2f * 1.2f, b.height() / 2f * 1.5f)
                     shader.setFloatUniform("iResolution", size.width, size.height)
                     val brush = ShaderBrush(shader)
                     onDrawBehind {
                         shader.setFloatUniform("iTime", time)
                         shader.setFloatUniform("rainAmount", rain)
                         shader.setFloatUniform("frost", frost)
+                        shader.setFloatUniform("bulge", bulge)
                         drawRect(brush)
                     }
                 }
@@ -126,6 +134,11 @@ fun RainScreen(agsl: String, cover: Bitmap, typeface: Typeface) {
             Slider(value = rain, onValueChange = { rain = it }, modifier = Modifier.fillMaxWidth())
             Text("Frost", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
             Slider(value = frost, onValueChange = { frost = it }, modifier = Modifier.fillMaxWidth())
+            Text("Bulge", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+            Slider(
+                value = bulge, onValueChange = { bulge = it }, valueRange = 0f..0.5f,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

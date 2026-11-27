@@ -12,7 +12,8 @@
 //   - Rain amount is a uniform driven by a slider.
 //   - Added a frosted-glass layer (scatter, milky tint, patchy thickness, grain,
 //     glints) that drops and trails melt through. Specular highlight on drops.
-//   - Current lyric line composited on the glass with a dark halo and a warm
+//   - Current lyric line composited on the glass, bulging toward the viewer
+//     like a sphere (lens warp + 3D shading + cast shadow), with a warm
 //     film-style glow (halation).
 
 uniform float2 iResolution;  // canvas size in pixels
@@ -22,7 +23,11 @@ uniform float frost;         // 0 = clear glass, 1 = heavy frost
 uniform shader sharp;        // the scene behind the glass (cover + lyrics), sharp
 uniform shader blurred;      // the same scene, heavily blurred
 uniform shader lyric;        // current lyric line, transparent background
-uniform shader lyricGlow;    // same line blurred, white-on-black: a glow mask
+uniform shader lyricGlow;    // same line, heavily blurred, white-on-black: a glow mask
+uniform shader lyricShadow;  // same line, lightly blurred: a tight shadow mask
+uniform float2 lyricCenter;  // centre of the current line, in pixels
+uniform float2 lyricRadius;  // size of the bulge (ellipse radii), in pixels
+uniform float bulge;         // 0 = flat text, ~.35 = strong dome
 
 // ---- Pseudo-random numbers: same input -> same "random" output ----
 float3 N13(float p) {
@@ -138,6 +143,15 @@ float2 Drops(float2 uv, float t, float l0, float l1, float l2) {
     return float2(c, max(m1.y * l0, m2.y * l1));
 }
 
+// Lens warp for the dome: near its centre, look up a point closer to the
+// centre, which magnifies it. At the rim the dome height is 0, so nothing
+// moves there (no seam with the flat glass).
+float2 domeWarp(float2 p) {
+    float2 d = (p - lyricCenter) / lyricRadius;
+    float z = sqrt(max(0., 1. - dot(d, d)));
+    return lyricCenter + (p - lyricCenter) * (1. - bulge * z);
+}
+
 half4 main(float2 fragCoord) {
     // Work in Shadertoy's y-up space so the rain math is unchanged.
     float2 fc = float2(fragCoord.x, iResolution.y - fragCoord.y);
@@ -203,14 +217,34 @@ half4 main(float2 fragCoord) {
     float2 v = UV - .5;
     col *= 1. - dot(v, v);                             // vignette
 
-    // ---- Current lyric line, on the glass ----
-    // It sits in front of the frost so it stays readable; drops on the glass
-    // still bend it a little as they pass.
-    float2 lyricPos = fragCoord + float2(n.x, -n.y) * iResolution * .6;
+    // ---- Current lyric line: on the glass, bulging toward you ----
+    // Treat the line as if printed on a dome. d = position inside the dome's
+    // ellipse (-1..1), z = dome height (1 at the centre, 0 at the rim).
+    float2 d = (fragCoord - lyricCenter) / lyricRadius;
+    float z = sqrt(max(0., 1. - dot(d, d)));
+
+    float2 bulgePos = domeWarp(fragCoord);
+    // Drops on the glass still bend it a little as they pass.
+    float2 lyricPos = bulgePos + float2(n.x, -n.y) * iResolution * .6;
     half4 ly = lyric.eval(lyricPos);
-    float glow = clamp(float(lyricGlow.eval(fragCoord).r) * 2.2, 0., 1.);
-    col *= 1. - glow * .55;                             // dark halo: contrast on any cover
-    col = col * (1. - float(ly.a)) + float3(ly.rgb);    // the text (premultiplied alpha)
+
+    // Light the dome from the top-left, in front (y points down on Android).
+    float3 normal = normalize(float3(d * .9, max(z, .05)));
+    float light = clamp(dot(normal, normalize(float3(-.35, -.55, .75))), 0., 1.);
+    float shade = mix(.6, 1.08, light);        // darker as it curves away
+    float shine = pow(light, 24.) * .5;        // small bright highlight
+    float3 text = float3(ly.rgb) * shade + shine * float(ly.a);
+
+    // Shadows. A tight one a few pixels below the text (it floats just above
+    // the glass; more bulge = floats higher), and a wide faint one all round.
+    // Both follow the dome so they line up with the warped text.
+    float lift = bulge / .3;
+    float contact = clamp(float(lyricShadow.eval(domeWarp(fragCoord - float2(0., 10. * lift))).r) * 1.6, 0., 1.);
+    float glow = clamp(float(lyricGlow.eval(bulgePos).r) * 2.2, 0., 1.);
+
+    col *= 1. - contact * .45;                          // contact shadow
+    col *= 1. - glow * .3;                              // soft ambient darkening
+    col = col * (1. - float(ly.a)) + text;              // the text (premultiplied alpha)
     col += glow * glow * float3(1., .55, .35) * .18;    // halation: warm film glow
 
     return half4(half3(col), 1.);

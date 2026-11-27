@@ -16,8 +16,9 @@ import android.text.TextPaint
  * @property behind cover + the non-current lyric lines. Sits behind the glass, gets frosted.
  * @property front  only the current lyric line, on a transparent background. Sits on the
  *                  glass: stays crisp, but drops still bend it.
+ * @property currentBounds where the current line's text is, in pixels (for the bulge).
  */
-class Frame(val behind: Bitmap, val front: Bitmap)
+class Frame(val behind: Bitmap, val front: Bitmap, val currentBounds: RectF)
 
 /**
  * Lays out the cover and lyrics at screen size.
@@ -57,31 +58,31 @@ object Scene {
         val dst = RectF((width - w) / 2f, (height - h) / 2f, (width + w) / 2f, (height + h) / 2f)
         back.drawBitmap(cover, Rect(0, 0, cover.width, cover.height), dst, Paint(Paint.FILTER_BITMAP_FLAG))
 
-        // Lyrics: left-aligned, wrapped to the margins. Current line big and heavy,
+        // Lyrics: centred, wrapped to the margins. Current line big and heavy,
         // the rest smaller.
         val margin = width * 0.08f
         val textWidth = (width - 2 * margin).toInt()
-        val gap = width * 0.045f
+        val gap = width * 0.05f
 
         val layouts = lines.mapIndexed { i, text ->
             val isCurrent = i == current
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.typeface = typeface
-                // Manrope is a variable font: weight can be any value 200..800.
+                // Unbounded is a variable font: weight can be any value 200..900.
                 fontVariationSettings = if (isCurrent) "'wght' 800" else "'wght' 600"
-                textSize = width * if (isCurrent) 0.088f else 0.062f
+                textSize = width * if (isCurrent) 0.118f else 0.074f
                 letterSpacing = -0.02f
                 color = if (isCurrent) 0xFFFFFFFF.toInt() else 0x8CFFFFFF.toInt()
             }
             StaticLayout.Builder.obtain(text, 0, text.length, paint, textWidth)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
                 .setIncludePad(false)
                 .build()
         }
 
         // Stack the lines around the current one, which sits a little above centre.
         val tops = FloatArray(lines.size)
-        tops[current] = height * 0.42f - layouts[current].height / 2f
+        tops[current] = height * 0.45f - layouts[current].height / 2f
         var y = tops[current]
         for (i in current - 1 downTo 0) {
             y -= gap + layouts[i].height
@@ -101,6 +102,10 @@ object Scene {
             layout.draw(canvas)
             canvas.restore()
         }
-        return Frame(behind, front)
+        val cur = layouts[current]
+        val curWidth = (0 until cur.lineCount).maxOf { cur.getLineWidth(it) }
+        val left = (width - curWidth) / 2f
+        val bounds = RectF(left, tops[current], left + curWidth, tops[current] + cur.height)
+        return Frame(behind, front, bounds)
     }
 }

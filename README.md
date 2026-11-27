@@ -1,3 +1,5 @@
+<img src="art/halation-icon-512.png" width="96" alt="Halation icon">
+
 # Halation
 
 A cinematic Android companion for Spotify: synced lyrics on rain-streaked glass, living album art, and the playlist tools the official app is missing.
@@ -23,7 +25,7 @@ Or send the APK to the phone (e.g. LocalSend) and open it.
 - app/src/main/java/dev/halation/Scene.kt          the picture behind the glass: cover + lyrics
 - app/src/main/java/dev/halation/CoverBlur.kt      makes the blurred (haze) version of that picture
 - app/src/main/res/drawable-nodpi/cover.jpg         placeholder background (generated night-city bokeh)
-- app/src/main/res/font/manrope.ttf                 lyric font
+- app/src/main/res/font/unbounded.ttf               lyric font
 
 ## License
 Code: MIT (see LICENSE).
@@ -31,4 +33,4 @@ Code: MIT (see LICENSE).
 Exception: `app/src/main/res/raw/rain.agsl` is adapted from "Heartfelt" by Martijn Steinrucken (BigWings),
 https://www.shadertoy.com/view/ltffzl, and stays under CC BY-NC-SA 3.0 (attribution, non-commercial, share-alike).
 
-Font: Manrope, SIL Open Font License 1.1 (see licenses/Manrope-OFL.txt).
+Font: Unbounded, SIL Open Font License 1.1 (see licenses/Unbounded-OFL.txt).

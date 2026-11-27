@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Halation icon, themed-icon layer (Android 13+ tints this). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,33C57.5,40.5 67,49.5 67,59.5A13,13 0,1 1,41 59.5C41,49.5 50.5,40.5 54,33Z" />
+</vector>
