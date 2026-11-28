@@ -15,7 +15,6 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.MetricAffectingSpan
 import android.text.style.RelativeSizeSpan
-import android.text.style.ReplacementSpan
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.floor
@@ -139,15 +138,40 @@ class LyricSheet(
     val loop: Boolean,
     /** Text size relative to the default (a setting). */
     private val sizeScale: Float = 1f,
+    /** Where the current line's centre sits (height). */
+    private val focusAt: Float = height * 0.45f,
+    /** If set, a title card at line 0 hangs from here while it's in focus (under the poster). */
+    private val cardTop: Float? = null,
+    /** Lyrics flush left instead of centred (title cards stay centred). */
+    private val leftAlign: Boolean = false,
 ) {
     private val textWidth = (width * 0.84f).toInt()
-    private val gap = width * 0.05f
 
-    /** The focus: where the current line's centre sits. */
-    val focusY = height * 0.45f
+    /** Where left-aligned lines start (screen x). */
+    val left = (width - textWidth) / 2f
+
+    /** Line `i` sits flush left (it pivots on its left edge as it grows and shrinks). */
+    fun alignedLeft(i: Int) = leftAlign && !isCard(i)
+    private val gap = width * 0.05f
 
     private val layouts = texts.map { layout(it, paint()) }  // main thread only
     val size = texts.size
+
+    private val cardFocus = cardTop?.takeIf { texts.firstOrNull()?.let(::isTitleCard) == true }
+        ?.let { it + layouts[0].height / 2f }
+
+    /**
+     * The focus: where the current line's centre sits at `pos`. A title card
+     * at the start hangs under the poster; as the first lyric arrives the
+     * focus glides down to where the lyrics sit.
+     */
+    fun focusY(pos: Float): Float {
+        val c = cardFocus ?: return focusAt
+        return lerp(c, focusAt, smoothstep(0f, 1f, pos))
+    }
+
+    /** True if the sheet is only a title card (no lyrics to show). */
+    val cardOnly = size == 1 && texts.firstOrNull()?.let(::isTitleCard) == true
 
     private val fronts = ConcurrentHashMap<Int, FrontLine>()
     private val behinds = ConcurrentHashMap<Int, Bitmap>()   // alpha-only text images
@@ -168,14 +192,37 @@ class LyricSheet(
         color = 0xFFFFFFFF.toInt()
     }
 
-    private fun layout(text: CharSequence, paint: TextPaint) =
+    /**
+     * Lays out one line. A title card's title shrinks until it fits in two
+     * rows, so a long title never grows into a tall block.
+     */
+    private fun layout(text: CharSequence, paint: TextPaint): StaticLayout {
+        var l = build(text, paint)
+        val span = (text as? Spanned)?.getSpans(0, text.length, TitleSize::class.java)?.firstOrNull() ?: return l
+        val start = text.getSpanStart(span)
+        val end = text.getSpanEnd(span)
+        var scale = span.scale
+        while (end > start && l.getLineForOffset(end - 1) > 1 && scale > 0.42f) {
+            scale *= 0.9f
+            val copy = SpannableStringBuilder(text)
+            copy.removeSpan(span)
+            copy.setSpan(TitleSize(scale), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            l = build(copy, paint)
+        }
+        return l
+    }
+
+    private fun build(text: CharSequence, paint: TextPaint) =
         StaticLayout.Builder.obtain(text, 0, text.length, paint, textWidth)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setAlignment(if (leftAlign && !isTitleCard(text)) Layout.Alignment.ALIGN_NORMAL else Layout.Alignment.ALIGN_CENTER)
             // Balanced: lines of similar length, no single word left alone.
             .setBreakStrategy(LineBreaker.BREAK_STRATEGY_BALANCED)
             .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
             .setIncludePad(false)
             .build()
+
+    /** True if line `i` is a title card (shown flat on the glass, never as a lyric). */
+    fun isCard(i: Int) = texts.getOrNull(i)?.let(::isTitleCard) == true
 
     // ---- Images near the current line ----
 
@@ -208,6 +255,8 @@ class LyricSheet(
         val glow = CoverBlur.blur(bmp, width = bmp.width / 5, radius = 4)
         val shadow = CoverBlur.blur(bmp, width = bmp.width / 3, radius = 2)
         val widest = (0 until layout.lineCount).maxOf { layout.getLineWidth(it) }
+        // Upload to the GPU now (we're off the main thread), not on the first frame that shows it.
+        bmp.prepareToDraw(); glow.prepareToDraw(); shadow.prepareToDraw()
         return FrontLine(bmp, glow, shadow, layout, pad.toFloat(), widest, layout.height.toFloat())
     }
 
@@ -222,6 +271,7 @@ class LyricSheet(
                 layout.draw(Canvas(it))
                 // Smaller pre-shrunk copies, so the text doesn't shimmer as it scales down.
                 it.setHasMipMap(true)
+                it.prepareToDraw()
             }
 
     // ---- Motion ----
@@ -294,7 +344,8 @@ class LyricSheet(
             b < 0 -> targets[a]
             else -> lerp(targets[a], targets[b], -ds[a] / (ds[b] - ds[a]))
         }
-        for (i in 0 until size) targets[i] += focusY - f
+        val fy = focusY(pos)
+        for (i in 0 until size) targets[i] += fy - f
     }
 
     /** Advances the springs by `dt` seconds. Returns true while anything is still moving. */
@@ -320,7 +371,10 @@ class LyricSheet(
     fun lineHeight(i: Int) = layouts[i].height
 
     /** Current (sprung) centre of line `i`. */
-    fun centerY(i: Int) = if (ys[i].isNaN()) focusY else ys[i]
+    fun centerY(i: Int) = if (ys[i].isNaN()) focusAt else ys[i]
+
+    /** Bottom edge of line `i` (at its current position and full size). */
+    fun bottomOf(i: Int) = centerY(i) + layouts[i].height / 2f
 
     /**
      * The line drawn at screen height `y`, or -1 if none (or it's too faint to
@@ -341,23 +395,33 @@ class LyricSheet(
 
     /**
      * Draws every line that is behind the glass: further away = smaller, dimmer.
-     * `ink` is their colour (white, or dark on a bright cover).
+     * `ink` is their colour (white, or dark on a bright cover). `fade`, `dy` and
+     * `zoom` move the whole sheet (song transitions, pinch-to-resize preview).
      */
-    fun drawBehind(canvas: Canvas, pos: Float, ink: (Float) -> Int) {
+    fun drawBehind(canvas: Canvas, pos: Float, ink: (Float) -> Int, fade: Float = 1f, dy: Float = 0f, zoom: Float = 1f) {
+        if (fade <= 0.005f) return
+        val pivot = focusY(pos)
         for (i in 0 until size) {
             val d = distance(pos, i)
             val alpha = lerp(0.85f, 0.15f, depth(d)) *
                 (1f - frontness(d)) *
-                (1f - smoothstep(3f, 3.6f, abs(d)))  // fade out before the edge / loop seam
+                (1f - smoothstep(3f, 3.6f, abs(d))) * fade  // fade out before the edge / loop seam
             if (alpha < 0.01f) continue
             val layout = layouts[i]
-            val s = scale(d)
+            val s = scale(d) * zoom
+            val y = pivot + (centerY(i) - pivot) * zoom + dy
             canvas.save()
-            canvas.translate(width / 2f, centerY(i))
-            canvas.scale(s, s)
-            canvas.translate(-layout.width / 2f, -layout.height / 2f)
+            if (alignedLeft(i)) {
+                canvas.translate(left, y)
+                canvas.scale(s, s)
+                canvas.translate(0f, -layout.height / 2f)
+            } else {
+                canvas.translate(width / 2f, y)
+                canvas.scale(s, s)
+                canvas.translate(-layout.width / 2f, -layout.height / 2f)
+            }
             val img = behinds[i]
-            val color = ink(centerY(i))
+            val color = ink(y)
             if (img != null) {
                 maskPaint.color = color
                 maskPaint.alpha = (alpha * 255).roundToInt()
@@ -496,18 +560,27 @@ fun titleCard(title: String, artist: String, album: String): CharSequence {
         sb.append(text)
         for (span in spans) sb.setSpan(span, start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
-    add(title.ifBlank { "♪" }, RelativeSizeSpan(0.86f))
-    add("\n")
-    add("—", Hairline())
-    if (artist.isNotBlank()) {
+    add(title.ifBlank { "♪" }, TitleSize(0.8f))
+    val showAlbum = album.isNotBlank() && !album.equals(title, ignoreCase = true)
+    if (artist.isNotBlank() || showAlbum) {
         add("\n")
-        add(artist.uppercase(), Caption(size = 0.27f, spacing = 0.34f, weight = 500, alpha = 0.9f))
-    }
-    if (album.isNotBlank() && !album.equals(title, ignoreCase = true)) {
+        add(" ", RelativeSizeSpan(0.28f))  // a little air between title and credit
         add("\n")
-        add(album, Caption(size = 0.21f, spacing = 0.08f, weight = 400, alpha = 0.55f))
+        if (artist.isNotBlank()) add(artist.uppercase(), Caption(size = 0.24f, spacing = 0.3f, weight = 500, alpha = 0.9f))
+        if (artist.isNotBlank() && showAlbum) add("   ·   ", Caption(size = 0.24f, spacing = 0f, weight = 500, alpha = 0.45f))
+        if (showAlbum) add(album.uppercase(), Caption(size = 0.24f, spacing = 0.3f, weight = 400, alpha = 0.55f))
     }
     return sb
+}
+
+/** True for a song's title card (its title carries a TitleSize span). */
+fun isTitleCard(text: CharSequence) =
+    text is Spanned && text.getSpans(0, text.length, TitleSize::class.java).isNotEmpty()
+
+/** A title card's title size (relative); the layout may shrink it to fit two rows. */
+class TitleSize(val scale: Float) : MetricAffectingSpan() {
+    override fun updateMeasureState(tp: TextPaint) { tp.textSize *= scale }
+    override fun updateDrawState(tp: TextPaint) { tp.textSize *= scale }
 }
 
 /** Small text in its own size, spacing, weight and opacity (Unbounded is variable). */
@@ -526,29 +599,5 @@ private class Caption(
         tp.textSize *= size
         tp.letterSpacing = spacing
         tp.fontVariationSettings = "'wght' $weight"
-    }
-}
-
-/** A short centred hairline, with a little room above and below. */
-private class Hairline : ReplacementSpan() {
-    override fun getSize(paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
-        if (fm != null) {
-            val h = paint.textSize * 0.30f
-            fm.ascent = -h.roundToInt(); fm.top = fm.ascent
-            fm.descent = (h * 0.5f).roundToInt(); fm.bottom = fm.descent
-        }
-        return (paint.textSize * 1.1f).roundToInt()
-    }
-
-    override fun draw(
-        canvas: Canvas, text: CharSequence?, start: Int, end: Int,
-        x: Float, top: Int, y: Int, bottom: Int, paint: Paint,
-    ) {
-        val thick = (paint.textSize * 0.022f).coerceAtLeast(2f)
-        val old = paint.alpha
-        paint.alpha = (old * 0.7f).roundToInt()
-        val w = paint.textSize * 1.1f
-        canvas.drawRect(x, y - paint.textSize * 0.12f - thick, x + w, y - paint.textSize * 0.12f, paint)
-        paint.alpha = old
     }
 }
