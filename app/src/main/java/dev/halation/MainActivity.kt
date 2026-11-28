@@ -338,7 +338,9 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         val base = if (player.isPlaying) pace.rest else minOf(pace.rest, 15)
         when (level) { 0 -> base; 1 -> minOf(base, 30); else -> minOf(base, 20) }
     }
-    val motionFps = if (level >= 2) minOf(pace.motion, 30) else pace.motion
+    // Moving lines stay at 60 even when warm: they move for a moment at a time, so
+    // they cost little, and at 30 they look like lag. (The always-on rain is what's capped.)
+    val motionFps = if (level >= 1) minOf(pace.motion, 60) else pace.motion
     // The display itself: 60 Hz unless Smooth (a 120 Hz screen costs power even
     // when the app draws less often).
     val wantHz = if (pace == Pace.Smooth) 120f else 60f
@@ -607,6 +609,8 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
     fun gradeNow(): Grade = shownBackdrop?.let { mix(gradeFrom, it.grade, backdropFade.value) } ?: fallbackGrade
 
     val jobs = remember { arrayOfNulls<Job>(2) }        // the running cover fade, scene mix
+    // A new song started: a chance to wind the clock back (see the frame loop).
+    val clockReset = remember { BooleanArray(1) }
     val requested = remember { arrayOfNulls<Any>(2) }   // the scene and cover last asked for
     val placed = remember { arrayOfNulls<Scene>(1) }
 
@@ -683,6 +687,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
             }
         }
         songChange = isSong
+        if (isSong) clockReset[0] = true
         targetLine = start
         browseReturn?.cancel(); browse = 0f; armed = -1
         pinch = 1f
@@ -859,6 +864,8 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
     var time by remember { mutableFloatStateOf(0f) }
     var fps by remember { mutableIntStateOf(0) }
     var motionTick by remember { mutableIntStateOf(0) }
+    var hitches by remember { mutableIntStateOf(0) }  // frames that came late last second, while moving
+    val openedAt = remember { SystemClock.elapsedRealtime() }
     val rates by rememberUpdatedState(IntArray(2).also { it[0] = restFps; it[1] = motionFps })
     val playingNow by rememberUpdatedState(player.isPlaying)
     LaunchedEffect(Unit) {
@@ -870,9 +877,19 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         var asked = Float.NaN
         var world = 0f    // the world's clock: slows down while paused
         var speed = 1f
+        var wasMoving = false
+        var late = 0
         while (true) {
             val now = withFrameNanos { it }
             val real = ((now - last) / 1e9f).coerceAtMost(0.25f)
+            // Late frames while moving (when no frame was skipped on purpose): real stutter.
+            if (wasMoving && real > 2.2f / rates[1]) late++
+            // After an hour or so, wind the clock back during a song change (hidden by the
+            // frost thickening): very large times lose precision in the shader's maths.
+            if (clockReset[0]) {
+                clockReset[0] = false
+                if (world > 3600f) world %= 600f
+            }
             val dt = real.coerceAtMost(1f / 20f)  // springs: steady steps
             last = now
 
@@ -914,7 +931,9 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
             }
             if (now - windowStart >= 1_000_000_000L) {
                 fps = frames; frames = 0; windowStart = now
+                hitches = late; late = 0
             }
+            wasMoving = moving && !frozen
             // Between frames at rest, sleep instead of waking at every screen
             // refresh; frozen, check back a few times a second.
             if (frozen) delay(250)
@@ -1757,6 +1776,13 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                             "headroom " + thermal.headroom.let { if (it.isFinite()) "%.2f".format(it) else "n/a" } +
                                 " · battery " + thermal.batteryTemp.let { if (it.isFinite()) "%.1f°C".format(it) else "n/a" },
                             "cover $artInfo",
+                            run {
+                                val rt = Runtime.getRuntime()
+                                val heap = (rt.totalMemory() - rt.freeMemory()) shr 20
+                                val native = android.os.Debug.getNativeHeapAllocatedSize() shr 20
+                                val mins = (SystemClock.elapsedRealtime() - openedAt) / 60_000
+                                "memory ${heap} MB + ${native} MB · late frames $hitches/s · open ${mins / 60}h ${mins % 60}m"
+                            },
                             "app ${player.source ?: "-"} · queue ${player.queueSize}",
                             "buttons: " + player.customActions.joinToString { it.name.toString() }.ifEmpty { "none" },
                         )
