@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the app icon: straight to one of these. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="lyrics"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_lyrics"
+        android:shortcutLongLabel="@string/shortcut_lyrics_long">
+        <intent
+            android:action="dev.halation.LYRICS"
+            android:targetPackage="dev.halation"
+            android:targetClass="dev.halation.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="journal"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_journal"
+        android:shortcutLongLabel="@string/shortcut_journal_long">
+        <intent
+            android:action="dev.halation.JOURNAL"
+            android:targetPackage="dev.halation"
+            android:targetClass="dev.halation.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_settings"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
+        <intent
+            android:action="dev.halation.SETTINGS"
+            android:targetPackage="dev.halation"
+            android:targetClass="dev.halation.MainActivity" />
+    </shortcut>
+</shortcuts>

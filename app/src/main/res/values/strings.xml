@@ -3,4 +3,10 @@
     <string name="widget_description">What\'s playing, with the current lyric line while Halation is open</string>
     <string name="play_pause">Play or pause</string>
     <string name="open_halation">Open Halation</string>
+    <string name="shortcut_journal">Journal</string>
+    <string name="shortcut_journal_long">Starred lines and history</string>
+    <string name="shortcut_lyrics">All lyrics</string>
+    <string name="shortcut_lyrics_long">This song\'s lyrics on one page</string>
+    <string name="shortcut_settings">Look</string>
+    <string name="shortcut_settings_long">Weather, background and text</string>
 </resources>

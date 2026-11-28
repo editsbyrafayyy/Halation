@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Only for "Live weather" (off unless turned on): rough, city-level location. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Only for "Rain follows the music" (off unless turned on): the loudness of what the phone
+         plays (Android files that under audio recording; the microphone isn't used). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- To show the music app's own buttons (like, shuffle...) with its icons,
          Android 11+ needs us to say which apps we look at: music players. -->
@@ -19,13 +23,18 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="Halation"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <!-- Turning the phone is handled in place (no restart, nothing reloads). -->
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:supportsPictureInPicture="true"
+            android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- Lets the share sheet read the "Share line" image. -->
