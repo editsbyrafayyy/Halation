@@ -6,32 +6,41 @@ A cinematic Android companion for Spotify: synced lyrics on rain-streaked (or sn
 
 Play a song in Spotify, open Halation: the cover sits behind frosted, rain-covered glass, and the synced lyrics bulge out of it one line at a time, lighting up word by word as they're sung. Colours follow the cover; tilting the phone moves the light. Works with other music apps too; Spotify is preferred when several are active.
 
-Only lyrics written in English letters are shown (English, or e.g. Urdu written in English); songs with lyrics only in other scripts show none, unless you turn on the experimental *Romanise* setting.
+Only lyrics written in English letters are shown (English, or e.g. Urdu written in English); songs with lyrics only in other scripts show none, unless you turn on the experimental *Romanise* setting (common Urdu and Hindi words get their usual spellings, like "dil" and "mohabbat"; rarer words come out rough).
 
 Controls:
 - **The dock** (bottom, fades back when untouched): settings, the song (title and progress), play/pause, next. Tap the song for the full controls; swipe it sideways to skip (left = next, right = previous).
-- **Full controls**: drag the progress dot through the song (it moves when you let go, and shows the line you'd land on; slide back to where you started to cancel), skip, the music app's own buttons (like, shuffle, repeat... whatever it offers), up next, *Star line* and *Share line* (the current lyric as an image). Under **⋯**: lyric timing (earlier/later), sleep timer, *Sync lyrics*, *Journal*, *Settings*.
+- **Full controls**: drag the progress dot through the song (it moves when you let go, and shows the line you'd land on; slide back to where you started to cancel), skip, the music app's own buttons (like, shuffle, repeat... whatever it offers), up next, *Star line* and *Share line* (the current lyric as an image). Under **⋯**: lyric timing (earlier/later), sleep timer, *All lyrics* (the whole song on one page; tap a line to play from it), *Wrong lyrics?* (other versions on LRCLIB, or search by title and artist; your pick is kept for the song), *Sync lyrics*, *Journal*, *Settings*.
 - **Hold a line**: a ring fills; let go of it full for *Star*, *Share*, *Copy* or *Play from here*.
 - **Swipe up/down**: browse the lyrics. Tap a line once to bring it to the middle, again to play from it. They drift back to the current line after a few seconds.
 - **Swipe sideways**: wipe the frost off the glass with your finger; it fogs back over.
 - **Pinch**: make the lyrics bigger or smaller.
 - **Tap** the glass: just wakes the dock (nothing opens by accident). Optional, off by default: double-tap the left or right side to skip 10 s.
 - **Undo**: skips, seeks, jumps and removals show *Undo* at the top for a few seconds.
-- **Settings** (the dock's sliders button): a sheet with Look (looks, background style, sharper covers, text size, font weight), Weather (weather, amount, frost, bulge, grain, halation), Lyrics (timing, romanise, double-tap) and App (frame rate, quality, screen on, a health readout).
+- **Settings** (the dock's sliders button): a sheet with Look (looks, background, sharper covers, colour of the hour, lyric font, centred or left-aligned, text size, font weight), Weather (match each cover, live weather, rain follows the music, weather, amount, frost, bulge, grain, halation), Lyrics (timing, romanise, double-tap) and App (smoothness, battery saver, small window when leaving, quality, screen on, a health readout).
+- **App shortcuts**: long-press the icon for *All lyrics*, *Journal* or *Look*.
+- **Screen readers**: the glass reads out the line being sung and offers the gestures as actions (controls, play/pause, next, previous, all lyrics, settings). With *Remove animations* on in Android's settings, the tilt parallax is off.
+
+Backgrounds: *Poster* (the cover, with a tinted shadow), *Vinyl* (the cover as a turning record's label), *Flow* (soft blobs of the cover's colours, mixed in OKLab so blends stay clean, breathing with each new line), *City lights* (night, with out-of-focus lights in the cover's colours), *Slow pan* (the whole cover, drifting), *Full cover*, *Artist photo* (from Deezer), and *Auto* (picks one per cover). Song changes morph the colours from one cover to the next, with a brief focus pull. Long instrumental breaks clear the glass a little; wiped patches stay beaded with water.
+
+Weather: set it yourself, let each cover pick (*Match each cover*), or follow the sky outside (*Live weather*: your rough location, rounded to about 10 km, sent to [Open-Meteo](https://open-meteo.com), every half hour while the app is open). *Rain follows the music*: heavier when it's loud, a gust on a big beat. It reads only how loud the phone's sound is (Android's Visualizer, not the microphone), though Android lists that under the audio recording permission; nothing is kept or sent.
+
+Turn the phone sideways for landscape: the cover on the left, the lyrics beside it. *Small window when leaving* keeps the lyrics going in picture-in-picture.
 
 Songs with no lyrics show their title and artist under the cover, which comes into focus as the glass clears, with a note (and *Try again*, *Show in English letters* or *Time them* when that would help). A new song changes over in one move: the cover, its colours and the lyrics together, while the frost briefly thickens.
 
 Readability: each line checks how bright and busy the background right behind it is, turns dark on bright spots, and fogs the glass behind it a little over busy ones.
 
-Heat: quality drops a step while the phone is warm (Quality: Auto) and comes back once it cools; after a minute paused and untouched, the glass stops redrawing until you touch it or play.
+Battery and heat: the glass is a full-screen shader, so it's drawn only as often as needed. In *Balanced* (the default) the screen runs at 60 Hz, the rain redraws 30 times a second, and only moving lines get 60; *Battery* is lighter still, *Smooth* goes up to 120 Hz. Paused, the rain slows and redraws less; after 20 seconds paused and untouched, the glass stops redrawing until you touch it or play. Quality drops a step as soon as the phone starts to warm (Quality: Auto) and comes back once it cools, and the phone's battery saver switches to the lightest settings (unless turned off). The health readout in settings shows the frame rate, its target and the temperature.
 
 With nothing playing, placeholder lyrics loop as a demo; settings then offer test covers (white, black, busy...) for checking readability.
 
 More:
-- **Sync lyrics**: for songs whose lyrics aren't timed (or are timed badly), play the song and tap as each line starts. The timing is saved on your phone and used from then on; you can also publish it to LRCLIB so everyone gets it (optional, asked each time, no account).
+- **Sync lyrics**: for songs whose lyrics aren't timed (or are timed badly), play the song and tap as each line starts (or each word, for words that light up as they're sung). The timing is saved on your phone and used from then on; you can also publish it to LRCLIB so everyone gets it (optional, asked each time, no account).
 - **Journal**: songs you've listened to (30 seconds or more), by day, and the lines you've starred. Kept only on the phone.
 - **Widget**: cover, song, play/pause, and the current lyric line while Halation is open.
 - **Screen saver**: Settings → Display → Screen saver → Halation shows the glass and lyrics while the phone charges.
+- **Up next**: in a song's last seconds, what plays next (when the music app shares its queue). Its lyrics and cover are fetched ahead, so it changes over in one go.
 - **Looks**: rain runs along gravity when you lean the phone, drops act as little lenses, the word being sung swells as it starts, and bright light gets a warm, film-like halation (adjustable). The glow colour is the cover's signature colour, picked the way Material You picks wallpaper colours.
 
 ## Setup
@@ -41,7 +50,7 @@ More:
 
 No Spotify login is needed. Lyrics come from [LRCLIB](https://lrclib.net), a free, open lyrics database; the song's title, artist, album and length are sent there to find them. Not every song has synced lyrics. Lyrics and covers found are kept on the phone, so each song is looked up once.
 
-*Sharper covers* (on by default, in settings): music apps often hand over a small cover, so Halation asks Apple's iTunes search or Deezer for a full-size copy, sending the song's title, artist and length. Turn it off to send nothing beyond LRCLIB.
+*Sharper covers* (on by default, in settings): music apps often hand over a small cover, so Halation asks Apple's iTunes search or Deezer for a full-size copy, sending the song's title, artist and length. Turn it off to send nothing beyond LRCLIB. *Artist photo* sends only the artist's name to Deezer; *Live weather* and *Rain follows the music* are off unless you turn them on, and each asks for its permission first.
 
 Requires Android 13 or newer.
 
@@ -49,7 +58,7 @@ Requires Android 13 or newer.
 Needs JDK 17 and Android SDK 35 (point `sdk.dir` in `local.properties` at your SDK).
 
     ./gradlew :app:assembleDebug
-    ./gradlew :app:testDebugUnitTest   # lyric parser, colour and sync tests
+    ./gradlew :app:testDebugUnitTest   # lyric parser, colour, sync and romanising tests
 
 APK: app/build/outputs/apk/debug/app-debug.apk
 
@@ -81,9 +90,13 @@ To sign locally instead, put `storeFile`, `storePassword`, `keyAlias`, `keyPassw
 - app/src/main/java/dev/halation/SettingsPanel.kt  the settings sheet
 - app/src/main/java/dev/halation/Settings.kt       saved settings (and per-song timing)
 - app/src/main/java/dev/halation/Ui.kt             small shared pieces (chips, access card, readout)
-- app/src/main/java/dev/halation/Backdrop.kt       what's behind the glass (poster / flow / full cover) and readability measuring
-- app/src/main/java/dev/halation/ArtFetcher.kt     full-size covers (Apple / Deezer), saved on the phone
-- app/src/main/java/dev/halation/Thermal.kt        phone temperature → quality level
+- app/src/main/java/dev/halation/Backdrop.kt       what's behind the glass (all the background styles, the colour field) and readability measuring
+- app/src/main/java/dev/halation/LiveWeather.kt    the sky outside (Open-Meteo), opt-in
+- app/src/main/java/dev/halation/MusicPulse.kt     the music's loudness, for rain that follows it (opt-in)
+- app/src/main/java/dev/halation/LyricsPages.kt    the whole-song page and the "Wrong lyrics?" picker
+- app/src/main/java/dev/halation/RomanWords.kt     usual Roman Urdu / Hindi spellings of common words
+- app/src/main/java/dev/halation/ArtFetcher.kt     full-size covers (Apple / Deezer) and artist photos, saved on the phone
+- app/src/main/java/dev/halation/Thermal.kt        phone temperature and battery saver → quality level
 - app/src/main/java/dev/halation/SleepTimer.kt     pause after a while or at the end of the song
 - app/src/main/java/dev/halation/ShareCard.kt      the "Share line" image
 - app/src/main/java/dev/halation/TestCovers.kt     hard covers for checking readability
@@ -103,7 +116,7 @@ To sign locally instead, put `storeFile`, `storePassword`, `keyAlias`, `keyPassw
 - app/src/main/java/dev/halation/Tilt.kt           gyroscope (gravity sensor) tilt
 - app/src/main/java/dev/halation/CoverBlur.kt      cheap CPU blur for the lyric glow/shadow masks
 - app/src/main/res/drawable-nodpi/cover_night.jpg  fallback background (generated bokeh)
-- app/src/main/res/font/unbounded.ttf              lyric font
+- app/src/main/res/font/                           Unbounded (the app) and the lyric fonts
 
 ## License
 Code: MIT (see LICENSE).
@@ -111,4 +124,4 @@ Code: MIT (see LICENSE).
 Exception: `app/src/main/res/raw/rain.agsl` is adapted from "Heartfelt" by Martijn Steinrucken (BigWings),
 https://www.shadertoy.com/view/ltffzl, and stays under CC BY-NC-SA 3.0 (attribution, non-commercial, share-alike).
 
-Font: Unbounded, SIL Open Font License 1.1 (see licenses/Unbounded-OFL.txt).
+Fonts: Unbounded, Outfit, Playfair Display and Caveat, all SIL Open Font License 1.1 (see licenses/).
