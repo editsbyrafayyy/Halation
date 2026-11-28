@@ -5,10 +5,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import kotlin.math.abs
 
 /** One word inside a line: characters [start, end) of the line text, sung from `ms`. */
@@ -29,8 +31,18 @@ class SyncedLyrics(
 }
 
 sealed interface LyricsResult {
-    class Synced(val lyrics: SyncedLyrics) : LyricsResult
-    class Plain(val lines: List<String>) : LyricsResult
+    /** `note`: a small remark to show (e.g. "Romanised automatically"), or null. */
+    /**
+     * `romanized`: written in English letters by the app (never published).
+     * `mine`: timed by the user in the sync editor (saved on the phone).
+     */
+    class Synced(
+        val lyrics: SyncedLyrics,
+        val note: String? = null,
+        val romanized: Boolean = false,
+        val mine: Boolean = false,
+    ) : LyricsResult
+    class Plain(val lines: List<String>, val note: String? = null, val romanized: Boolean = false) : LyricsResult
     data object Instrumental : LyricsResult
     data object NotFound : LyricsResult
     data object NotLatin : LyricsResult  // lyrics exist, but not in English letters
@@ -53,47 +65,121 @@ object LrcLib {
      * Latin script only (English, or e.g. Urdu written in English letters),
      * then word-timed > line-timed > plain.
      */
-    suspend fun find(track: Track): LyricsResult = withContext(Dispatchers.IO) {
-        try {
-            // 1. Exact match (LRCLIB allows ±2 s on duration).
-            val exactJson = getJson(
-                "$BASE/get?track_name=${enc(track.title)}&artist_name=${enc(track.artist)}" +
-                    "&album_name=${enc(track.album)}&duration=${track.durationMs / 1000}"
-            )?.let(::JSONObject)
-            if (exactJson?.optBoolean("instrumental") == true) return@withContext LyricsResult.Instrumental
-            val exact = exactJson?.let(::toResult)
-            if (exact is LyricsResult.Synced && exact.lyrics.hasWordTiming && isLatin(exact)) {
-                return@withContext exact  // can't do better
-            }
-
-            // 2. Other versions of the same song (±5 s), closest length first.
-            //    If the search fails, we can still use the exact match.
-            val seconds = track.durationMs / 1000.0
-            val alternatives = runCatching {
-                getJson(
-                    "$BASE/search?track_name=${enc(cleanTitle(track.title))}" +
-                        "&artist_name=${enc(track.artist.substringBefore(",").trim())}"
-                )?.let(::JSONArray)
-            }.getOrNull()?.let { arr -> (0 until arr.length()).map(arr::getJSONObject) }.orEmpty()
-                .filter { abs(it.optDouble("duration", 0.0) - seconds) <= 5 }
-                .filter { exactJson == null || it.optLong("id") != exactJson.optLong("id") }
-                .sortedBy { abs(it.optDouble("duration", 0.0) - seconds) }
-                .map(::toResult)
-
-            val all = listOfNotNull(exact) + alternatives
-            val latin = all.filter { (it is LyricsResult.Synced || it is LyricsResult.Plain) && isLatin(it) }
-            latin.firstOrNull { it is LyricsResult.Synced && it.lyrics.hasWordTiming }
-                ?: latin.firstOrNull { it is LyricsResult.Synced }
-                ?: latin.firstOrNull()
-                ?: when {
-                    all.any { it is LyricsResult.Synced || it is LyricsResult.Plain } -> LyricsResult.NotLatin
-                    all.any { it == LyricsResult.Instrumental } -> LyricsResult.Instrumental
-                    else -> LyricsResult.NotFound
-                }
+    suspend fun find(track: Track, romanize: Boolean, cacheDir: File, userDir: File): LyricsResult = withContext(Dispatchers.IO) {
+        // Timed by the user? That wins.
+        UserLyrics.load(userDir, track)?.let { return@withContext LyricsResult.Synced(it, mine = true) }
+        // Saved on the phone from last time? (Saves a network trip and works offline.)
+        val dir = File(cacheDir, "lyrics").apply { mkdirs() }
+        val file = File(dir, hash(track.key + if (romanize) "|r" else "") + ".json")
+        load(file)?.let { return@withContext finish(it, romanize) }
+        val picked = try {
+            pick(track, romanize)
         } catch (e: IOException) {
-            LyricsResult.Failed
+            return@withContext LyricsResult.Failed
         } catch (e: JSONException) {
-            LyricsResult.Failed
+            return@withContext LyricsResult.Failed
+        }
+        save(file, picked)
+        trim(dir)
+        finish(picked, romanize)
+    }
+
+    /**
+     * What we keep per song: the LRCLIB record we chose (re-read each time, so
+     * parsing improvements apply), or why there wasn't one.
+     */
+    private sealed interface Pick {
+        class Record(val json: JSONObject) : Pick
+        class Nothing(val result: LyricsResult) : Pick
+    }
+
+    private fun finish(p: Pick, romanize: Boolean): LyricsResult = when (p) {
+        is Pick.Nothing -> p.result
+        is Pick.Record -> {
+            val r = toResult(p.json)
+            if (romanize && !isLatin(r)) Romanizer.romanize(r) ?: LyricsResult.NotLatin else r
+        }
+    }
+
+    // Found lyrics are kept; "none found" is re-checked after a few days (someone may add them).
+    private const val RETRY_NONE_MS = 3L * 24 * 3600 * 1000
+
+    private fun load(f: File): Pick? = runCatching {
+        if (!f.exists()) return null
+        val o = JSONObject(f.readText())
+        o.optJSONObject("record")?.let { return Pick.Record(it) }
+        if (System.currentTimeMillis() - o.optLong("at") > RETRY_NONE_MS) return null
+        when (o.optString("none")) {
+            "instrumental" -> Pick.Nothing(LyricsResult.Instrumental)
+            "notLatin" -> Pick.Nothing(LyricsResult.NotLatin)
+            else -> Pick.Nothing(LyricsResult.NotFound)
+        }
+    }.getOrNull()
+
+    private fun save(f: File, p: Pick) = runCatching {
+        val o = JSONObject().put("at", System.currentTimeMillis())
+        when (p) {
+            is Pick.Record -> o.put("record", p.json)
+            is Pick.Nothing -> o.put(
+                "none",
+                when (p.result) {
+                    LyricsResult.Instrumental -> "instrumental"
+                    LyricsResult.NotLatin -> "notLatin"
+                    else -> "notFound"
+                },
+            )
+        }
+        f.writeText(o.toString())
+    }
+
+    /** Keeps the 400 most recent songs' lyrics (a few MB). */
+    private fun trim(dir: File) {
+        val files = dir.listFiles()?.sortedByDescending { it.lastModified() } ?: return
+        files.drop(400).forEach { it.delete() }
+    }
+
+    internal fun hash(s: String) = MessageDigest.getInstance("SHA-1").digest(s.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+    private fun pick(track: Track, romanize: Boolean): Pick {
+        // 1. Exact match (LRCLIB allows ±2 s on duration).
+        val exactJson = getJson(
+            "$BASE/get?track_name=${enc(track.title)}&artist_name=${enc(track.artist)}" +
+                "&album_name=${enc(track.album)}&duration=${track.durationMs / 1000}"
+        )?.let(::JSONObject)
+        if (exactJson?.optBoolean("instrumental") == true) return Pick.Nothing(LyricsResult.Instrumental)
+        val exact = exactJson?.let(::toResult)
+        if (exact is LyricsResult.Synced && exact.lyrics.hasWordTiming && isLatin(exact)) {
+            return Pick.Record(exactJson)  // can't do better
+        }
+
+        // 2. Other versions of the same song (±5 s), closest length first.
+        //    If the search fails, we can still use the exact match.
+        val seconds = track.durationMs / 1000.0
+        val alternatives = runCatching {
+            getJson(
+                "$BASE/search?track_name=${enc(cleanTitle(track.title))}" +
+                    "&artist_name=${enc(track.artist.substringBefore(",").trim())}"
+            )?.let(::JSONArray)
+        }.getOrNull()?.let { arr -> (0 until arr.length()).map(arr::getJSONObject) }.orEmpty()
+            .filter { abs(it.optDouble("duration", 0.0) - seconds) <= 5 }
+            .filter { exactJson == null || it.optLong("id") != exactJson.optLong("id") }
+            .sortedBy { abs(it.optDouble("duration", 0.0) - seconds) }
+
+        val all = listOfNotNull(exactJson?.let { it to exact!! }) + alternatives.map { it to toResult(it) }
+        fun best(list: List<Pair<JSONObject, LyricsResult>>) =
+            list.firstOrNull { (_, r) -> r is LyricsResult.Synced && r.lyrics.hasWordTiming }
+                ?: list.firstOrNull { (_, r) -> r is LyricsResult.Synced }
+                ?: list.firstOrNull()
+        val usable = all.filter { (_, r) -> r is LyricsResult.Synced || r is LyricsResult.Plain }
+        val latin = usable.filter { (_, r) -> isLatin(r) }
+        // Romanising: only when there's nothing in English letters to begin with.
+        val chosen = best(latin) ?: if (romanize) best(usable) else null
+        return when {
+            chosen != null -> Pick.Record(chosen.first)
+            usable.isNotEmpty() -> Pick.Nothing(LyricsResult.NotLatin)
+            all.any { (_, r) -> r == LyricsResult.Instrumental } -> Pick.Nothing(LyricsResult.Instrumental)
+            else -> Pick.Nothing(LyricsResult.NotFound)
         }
     }
 
