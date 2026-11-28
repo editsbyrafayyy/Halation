@@ -24,6 +24,9 @@ object UserLyrics {
 
     fun exists(dir: File, track: Track) = file(dir, track).exists()
 
+    /** The saved LRC text, if any (kept for undo before removing). */
+    fun read(dir: File, track: Track): String? = runCatching { file(dir, track).takeIf(File::exists)?.readText() }.getOrNull()
+
     fun save(dir: File, track: Track, lrc: String) = file(dir, track).writeText(lrc)
 
     fun remove(dir: File, track: Track) = file(dir, track).delete()

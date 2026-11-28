@@ -79,6 +79,9 @@ class NowPlaying(private val context: Context) {
     var customActions by mutableStateOf<List<PlaybackState.CustomAction>>(emptyList()); private set
     /** The next song in the queue, if the music app shares its queue. */
     var upNext by mutableStateOf<String?>(null); private set
+    /** The same, as title and artist (to fetch its lyrics ahead of time). */
+    var nextTitle by mutableStateOf<String?>(null); private set
+    var nextArtist by mutableStateOf<String?>(null); private set
     var queueSize by mutableStateOf(0); private set
     /** Which app we're following, e.g. com.spotify.music. */
     var source by mutableStateOf<String?>(null); private set
@@ -151,9 +154,10 @@ class NowPlaying(private val context: Context) {
         queueSize = q.size
         val active = c?.playbackState?.activeQueueItemId ?: -1
         val at = q.indexOfFirst { it.queueId == active }
-        upNext = q.getOrNull(at + 1)?.takeIf { at >= 0 }?.description?.let { d ->
-            listOfNotNull(d.title?.toString(), d.subtitle?.toString()).filter(String::isNotBlank).joinToString(" · ")
-        }
+        val next = q.getOrNull(at + 1)?.takeIf { at >= 0 }?.description
+        nextTitle = next?.title?.toString()?.takeIf(String::isNotBlank)
+        nextArtist = next?.subtitle?.toString()?.takeIf(String::isNotBlank)
+        upNext = listOfNotNull(nextTitle, nextArtist).joinToString(" · ").ifBlank { null }
     }
 
     private fun readMetadata(m: MediaMetadata?) {

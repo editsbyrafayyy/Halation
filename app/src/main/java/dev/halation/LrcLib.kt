@@ -12,6 +12,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** One word inside a line: characters [start, end) of the line text, sung from `ms`. */
 class Word(val start: Int, val end: Int, val ms: Long)
@@ -68,6 +69,8 @@ object LrcLib {
     suspend fun find(track: Track, romanize: Boolean, cacheDir: File, userDir: File): LyricsResult = withContext(Dispatchers.IO) {
         // Timed by the user? That wins.
         UserLyrics.load(userDir, track)?.let { return@withContext LyricsResult.Synced(it, mine = true) }
+        // Picked by hand ("Wrong lyrics?")? Then that version.
+        chosen(track, userDir)?.let { return@withContext finish(Pick.Record(it), romanize) }
         // Saved on the phone from last time? (Saves a network trip and works offline.)
         val dir = File(cacheDir, "lyrics").apply { mkdirs() }
         val file = File(dir, hash(track.key + if (romanize) "|r" else "") + ".json")
@@ -82,6 +85,94 @@ object LrcLib {
         save(file, picked)
         trim(dir)
         finish(picked, romanize)
+    }
+
+    // ---- Picking a version by hand ("Wrong lyrics?") ----
+
+    /** One version of a song on LRCLIB. `offBy`: how many seconds longer/shorter than what's playing. */
+    class Candidate(
+        val json: JSONObject,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val seconds: Int,
+        val kind: String,
+        val preview: String,
+        val latin: Boolean,
+        val offBy: Int?,
+    )
+
+    /**
+     * Versions matching a title and artist (either can be blank), closest in
+     * length to `track` first, then best timed. Null if LRCLIB can't be reached.
+     */
+    suspend fun candidates(track: Track, title: String, artist: String): List<Candidate>? = withContext(Dispatchers.IO) {
+        val url = if (title.isNotBlank() && artist.isNotBlank()) {
+            "$BASE/search?track_name=${enc(title.trim())}&artist_name=${enc(artist.trim())}"
+        } else {
+            "$BASE/search?q=${enc((title + " " + artist).trim())}"
+        }
+        val arr = runCatching { getJson(url)?.let(::JSONArray) }.getOrElse { return@withContext null } ?: JSONArray()
+        val seconds = track.durationMs / 1000.0
+        (0 until arr.length()).map(arr::getJSONObject).map { o ->
+            val r = toResult(o)
+            val kind = when {
+                r == LyricsResult.Instrumental -> "Instrumental"
+                r is LyricsResult.Synced && r.lyrics.hasWordTiming -> "Word by word"
+                r is LyricsResult.Synced -> "Timed"
+                r is LyricsResult.Plain -> "Not timed"
+                else -> "Empty"
+            }
+            val lines = when (r) {
+                is LyricsResult.Synced -> r.lyrics.lines
+                is LyricsResult.Plain -> r.lines
+                else -> emptyList()
+            }.filter(String::isNotBlank)
+            val d = o.optDouble("duration", 0.0)
+            Candidate(
+                o, o.optString("trackName"), o.optString("artistName"), o.optString("albumName"), d.toInt(), kind,
+                lines.take(2).joinToString("\n"), isLatinText(lines.joinToString(" ")),
+                if (track.durationMs > 0 && d > 0) (d - seconds).roundToInt() else null,
+            )
+        }.sortedWith(
+            compareBy<Candidate>(
+                { (it.offBy?.let(::abs) ?: 99) > 5 },
+                { listOf("Word by word", "Timed", "Not timed", "Instrumental", "Empty").indexOf(it.kind) },
+                { it.offBy?.let(::abs) ?: 99 },
+            )
+        )
+    }
+
+    private fun choiceFile(track: Track, userDir: File) = File(File(userDir, "lyrics-choice"), hash(track.key) + ".json")
+
+    /** The version picked by hand for this song, if any. */
+    private fun chosen(track: Track, userDir: File): JSONObject? = runCatching {
+        choiceFile(track, userDir).takeIf(File::exists)?.readText()?.let(::JSONObject)
+    }.getOrNull()
+
+    fun hasChoice(track: Track, userDir: File) = choiceFile(track, userDir).exists()
+
+    /** Use this version for this song from now on (kept with the app's own files, not the cache). */
+    fun choose(track: Track, c: Candidate, userDir: File, cacheDir: File) {
+        runCatching {
+            val f = choiceFile(track, userDir)
+            f.parentFile?.mkdirs()
+            f.writeText(c.json.toString())
+        }
+        forget(track, romanize = false, cacheDir)
+        forget(track, romanize = true, cacheDir)
+    }
+
+    /** Back to picking automatically. */
+    fun clearChoice(track: Track, userDir: File, cacheDir: File) {
+        runCatching { choiceFile(track, userDir).delete() }
+        forget(track, romanize = false, cacheDir)
+        forget(track, romanize = true, cacheDir)
+    }
+
+    /** Forgets what was saved for this song, so the next find() asks LRCLIB again ("Try again"). */
+    fun forget(track: Track, romanize: Boolean, cacheDir: File) {
+        runCatching { File(File(cacheDir, "lyrics"), hash(track.key + if (romanize) "|r" else "") + ".json").delete() }
     }
 
     /**
@@ -141,7 +232,48 @@ object LrcLib {
     internal fun hash(s: String) = MessageDigest.getInstance("SHA-1").digest(s.toByteArray())
         .joinToString("") { "%02x".format(it) }
 
+    // ---- Fetching ahead: the next song's search results, so its lyrics are instant ----
+
+    private class Prefetched(val results: List<JSONObject>, val at: Long)
+    private val prefetched = java.util.concurrent.ConcurrentHashMap<String, Prefetched>()
+
+    private fun searchKey(title: String, artist: String) =
+        cleanTitle(title).lowercase() + "|" + artist.substringBefore(",").trim().lowercase()
+
+    /**
+     * Looks up the next song (title and artist from the queue) in the
+     * background. When it starts, find() uses these results instead of
+     * waiting on the network. Kept a few minutes.
+     */
+    suspend fun prefetch(title: String, artist: String) = withContext(Dispatchers.IO) {
+        val key = searchKey(title, artist)
+        if (prefetched[key]?.let { System.currentTimeMillis() - it.at < 10 * 60_000 } == true) return@withContext
+        runCatching { search(title, artist) }.getOrNull()?.let {
+            prefetched[key] = Prefetched(it, System.currentTimeMillis())
+            if (prefetched.size > 8) prefetched.entries.minByOrNull { e -> e.value.at }?.let { old -> prefetched.remove(old.key) }
+        }
+    }
+
+    private fun search(title: String, artist: String): List<JSONObject> {
+        val arr = getJson(
+            "$BASE/search?track_name=${enc(cleanTitle(title))}" +
+                "&artist_name=${enc(artist.substringBefore(",").trim())}"
+        )?.let(::JSONArray) ?: return emptyList()
+        return (0 until arr.length()).map(arr::getJSONObject)
+    }
+
     private fun pick(track: Track, romanize: Boolean): Pick {
+        // Fetched ahead (it was next in the queue)? A close match there needs no network at all.
+        val seconds = track.durationMs / 1000.0
+        val pre = prefetched[searchKey(track.title, track.artist)]?.results
+        if (pre != null) {
+            val close = pre.filter { abs(it.optDouble("duration", 0.0) - seconds) <= 2 }
+                .map { it to toResult(it) }
+                .filter { (_, r) -> (r is LyricsResult.Synced) && isLatin(r) }
+            (close.firstOrNull { (_, r) -> (r as LyricsResult.Synced).lyrics.hasWordTiming } ?: close.firstOrNull())
+                ?.let { return Pick.Record(it.first) }
+        }
+
         // 1. Exact match (LRCLIB allows ±2 s on duration).
         val exactJson = getJson(
             "$BASE/get?track_name=${enc(track.title)}&artist_name=${enc(track.artist)}" +
@@ -155,13 +287,7 @@ object LrcLib {
 
         // 2. Other versions of the same song (±5 s), closest length first.
         //    If the search fails, we can still use the exact match.
-        val seconds = track.durationMs / 1000.0
-        val alternatives = runCatching {
-            getJson(
-                "$BASE/search?track_name=${enc(cleanTitle(track.title))}" +
-                    "&artist_name=${enc(track.artist.substringBefore(",").trim())}"
-            )?.let(::JSONArray)
-        }.getOrNull()?.let { arr -> (0 until arr.length()).map(arr::getJSONObject) }.orEmpty()
+        val alternatives = (pre ?: runCatching { search(track.title, track.artist) }.getOrNull()).orEmpty()
             .filter { abs(it.optDouble("duration", 0.0) - seconds) <= 5 }
             .filter { exactJson == null || it.optLong("id") != exactJson.optLong("id") }
             .sortedBy { abs(it.optDouble("duration", 0.0) - seconds) }
