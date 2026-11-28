@@ -56,5 +56,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.palette:palette-ktx:1.0.0")
+    // Installs Compose's built-in startup/scroll profiles when sideloaded (no Play Store),
+    // so the hot code is compiled ahead of time instead of interpreted at first.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     testImplementation("junit:junit:4.13.2")
 }
