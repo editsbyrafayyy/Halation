@@ -1,8 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Fetching synced lyrics from LRCLIB. -->
+    <!-- Fetching synced lyrics (LRCLIB) and full-size covers (Apple / Deezer). -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- To show the music app's own buttons (like, shuffle...) with its icons,
+         Android 11+ needs us to say which apps we look at: music players. -->
+    <queries>
+        <package android:name="com.spotify.music" />
+        <intent>
+            <action android:name="android.media.browse.MediaBrowserService" />
+        </intent>
+    </queries>
     <application
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -16,6 +25,42 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Lets the share sheet read the "Share line" image. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/share_paths" />
+        </provider>
+
+        <!-- Home-screen widget: what's playing, with the current lyric line. -->
+        <receiver
+            android:name=".NowPlayingWidget"
+            android:exported="false"
+            android:label="Halation">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info" />
+        </receiver>
+
+        <!-- Screen saver (Settings > Display > Screen saver): the glass and lyrics while charging. -->
+        <service
+            android:name=".HalationDream"
+            android:exported="true"
+            android:label="Halation"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
 
         <!-- Lets Halation see media sessions (what's playing). Never reads notifications. -->
         <service

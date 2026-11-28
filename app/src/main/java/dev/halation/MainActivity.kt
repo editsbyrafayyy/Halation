@@ -1,7 +1,6 @@
 package dev.halation
 
 import android.app.Activity
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
@@ -12,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -21,37 +21,18 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -69,23 +50,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -93,9 +68,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,7 +81,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
-import kotlin.math.roundToInt
+import kotlin.math.exp
 import kotlin.random.Random
 
 class MainActivity : ComponentActivity() {
@@ -136,8 +108,8 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Asks the display to run at (about) `hz`, so it can drop to a lower, cheaper
- * refresh rate when we don't need 120. A hint: the system may ignore it.
+ * Asks the display to run at (about) `hz`, or clears the request (null).
+ * A hint: the system may ignore it.
  */
 private fun Activity.preferRefreshRate(hz: Float?) {
     if (hz == null) {
@@ -168,28 +140,8 @@ private class Script(
     val ends: List<Long?>? = null,
 )
 
-/** What's falling outside the glass. `id` is what the shader gets. */
-private enum class Weather(val id: Float, val label: String) {
-    Rain(0f, "Rain"), Snow(1f, "Snow"), Mist(2f, "Mist"), None(3f, "None"),
-}
-
-/** A ready-made look: one tap sets the weather and glass together. */
-private class Preset(
-    val name: String,
-    val weather: Weather,
-    val intensity: Float,
-    val frost: Float,
-    val lightning: Boolean,
-)
-
-private val PRESETS = listOf(
-    Preset("Rain", Weather.Rain, 0.7f, 0.75f, false),
-    Preset("Drizzle", Weather.Rain, 0.35f, 0.6f, false),
-    Preset("Storm", Weather.Rain, 1f, 0.7f, true),
-    Preset("Misted", Weather.Mist, 0.6f, 0.9f, false),
-    Preset("Snowfall", Weather.Snow, 0.6f, 0.8f, false),
-    Preset("Clear", Weather.None, 0f, 0f, false),
-)
+/** What the sync editor was opened for. */
+private class SyncJob(val track: Track, val lines: List<String>, val mine: Boolean, val publishable: Boolean)
 
 /** Uniform names for the two lyric slots on the glass ("lyric", "lyric2", ...). */
 private class SlotUniforms(n: String) {
@@ -197,8 +149,14 @@ private class SlotUniforms(n: String) {
     val origin = "lyricOrigin$n"; val size = "lyricSize$n"; val center = "lyricCenter$n"
     val radius = "lyricRadius$n"; val scale = "lyricScale$n"; val bulge = "bulge$n"; val alpha = "lyricAlpha$n"
     val rows = "rowEdges$n"; val sweepRow = "sweepRow$n"; val sweepX = "sweepX$n"
+    val ink = "inkMix$n"; val lum = "lineLum$n"; val plate = "plate$n"
+    val wordBox = "wordBox$n"; val wordPulse = "wordPulse$n"
 }
 private val SLOT_UNIFORMS = arrayOf(SlotUniforms(""), SlotUniforms("2"))
+
+/** The glass shader at three levels of detail: frost blur samples, and how much pre-blurred frost. */
+private val HAZE_TAPS = arrayOf("8", "4", "1")
+private val HAZE_MAP = arrayOf("0.", "0.", "1.")
 
 /** Line transition length, and how early to start it so the line lands as it's sung. */
 private const val TRANSITION_MS = 900
@@ -206,8 +164,11 @@ private const val TRANSITION_MS = 900
 private const val LEAD_MS = 575L
 private val TRANSITION_EASING = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
 
+/** Paused and untouched this long: the glass stops redrawing entirely until touched or played. */
+private const val FREEZE_AFTER_MS = 60_000L
+
 @Composable
-fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
+fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, dream: Boolean = false) {
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -218,64 +179,85 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
     }
     DisposableEffect(player) { onDispose { player.release() } }
 
-    val shader = remember { RuntimeShader(agsl) }
-    val pair = remember { IntArray(2) }
+    val settings = remember { AppSettings(context.applicationContext) }
+    val thermal = remember { ThermalMonitor(context.applicationContext) }
+    LaunchedEffect(thermal) { thermal.run() }
+    val sleep = remember { SleepTimer(player) }
+    val journal = remember { Journal(context.filesDir) }
+    LaunchedEffect(journal) { journal.load() }
+    // The sync editor, with the song and lyrics it was opened for (kept even if the music moves on).
+    var syncJob by remember { mutableStateOf<SyncJob?>(null) }
+    val syncing = syncJob != null
+    var showJournal by remember { mutableStateOf(false) }
     val uiFont = remember { FontFamily(typeface) }
-
-    // ---- Settings (long-press), saved between launches ----
-    val prefs = remember { context.getSharedPreferences("halation", Context.MODE_PRIVATE) }
-    var weather by remember {
-        mutableStateOf(Weather.entries.getOrElse(prefs.getInt("weather", 0)) { Weather.Rain })
-    }
-    var intensity by remember { mutableFloatStateOf(prefs.getFloat("rain", 0.7f)) }
-    var frost by remember { mutableFloatStateOf(prefs.getFloat("frost", 0.75f)) }
-    var lightning by remember { mutableStateOf(prefs.getBoolean("lightning", false)) }
-    var bulge by remember { mutableFloatStateOf(prefs.getFloat("bulge", 0.3f)) }
-    var grain by remember { mutableFloatStateOf(prefs.getFloat("grain", 0.5f)) }
-    var syncOffset by remember { mutableIntStateOf(prefs.getInt("syncOffset", 0)) }  // + = lyrics later
-    var weight by remember { mutableIntStateOf(prefs.getInt("weight", 700)) }
-    var weightDraft by remember { mutableFloatStateOf(weight.toFloat()) }
-    var smooth by remember { mutableStateOf(prefs.getBoolean("smooth", false)) }      // 120 fps
-    var keepAwake by remember { mutableStateOf(prefs.getBoolean("keepAwake", true)) }
-    LaunchedEffect(weather, intensity, frost, lightning, bulge, grain, syncOffset, weight, smooth, keepAwake) {
-        delay(500)
-        prefs.edit()
-            .putInt("weather", weather.ordinal).putFloat("rain", intensity).putFloat("frost", frost)
-            .putBoolean("lightning", lightning).putFloat("bulge", bulge).putFloat("grain", grain)
-            .putInt("syncOffset", syncOffset).putInt("weight", weight)
-            .putBoolean("smooth", smooth).putBoolean("keepAwake", keepAwake)
-            .apply()
-    }
+    val pair = remember { IntArray(2) }
 
     // Keep the screen awake while music plays (if wanted).
-    LaunchedEffect(player.isPlaying, keepAwake) { view.keepScreenOn = keepAwake && player.isPlaying }
-
-    // Frame rate. The glass is redrawn only this often (a full-screen shader is
-    // the app's main battery cost): 60, or 120 in Smooth mode, and 30 while the
-    // music is paused. Moving lyrics still animate at the display's full rate.
-    val targetFps = when {
-        !player.isPlaying -> 30
-        smooth -> 120
-        else -> 60
+    LaunchedEffect(player.isPlaying, settings.keepAwake) {
+        view.keepScreenOn = settings.keepAwake && player.isPlaying
     }
-    // Smooth asks the display for 120 Hz. Otherwise no request: the display
-    // runs slower while the glass redraws at 60 and speeds up for moving lyrics.
-    LaunchedEffect(smooth) { (context as? Activity)?.preferRefreshRate(if (smooth) 120f else null) }
+
+    // ---- Quality and frame rate ----
+    // The glass is a full-screen shader: the app's main battery and heat cost.
+    // Level 0 = full detail, 1 = lighter, 2 = lightest (automatic: by temperature).
+    val level = when (settings.quality) {
+        Quality.Auto -> thermal.level
+        Quality.High -> 0
+        Quality.Balanced -> 1
+        Quality.Low -> 2
+    }
+    val shaders = remember { arrayOfNulls<RuntimeShader>(3) }
+    fun shaderFor(l: Int) = shaders[l] ?: RuntimeShader(
+        agsl.replace("HAZE_TAPS", HAZE_TAPS[l]).replace("HAZE_MAP", HAZE_MAP[l])
+    ).also { shaders[l] = it }
+    // Redraws per second: 60 (120 in Smooth), 30 while paused; lower when warm.
+    // Moving lyrics still animate at the display's full rate.
+    val targetFps = run {
+        val base = when {
+            !player.isPlaying -> 30
+            settings.smooth && !dream -> 120
+            else -> 60
+        }
+        when (level) { 0 -> base; 1 -> minOf(base, 45); else -> minOf(base, 30) }
+    }
+    LaunchedEffect(settings.smooth) { (context as? Activity)?.preferRefreshRate(if (settings.smooth) 120f else null) }
+
+    // Touches: wake the dock, and keep the glass from freezing.
+    val lastTouch = remember { longArrayOf(SystemClock.uptimeMillis()) }
+    var touches by remember { mutableIntStateOf(0) }
+    fun markTouch() { lastTouch[0] = SystemClock.uptimeMillis(); touches++ }
+    var dockAwake by remember { mutableStateOf(true) }
+    LaunchedEffect(touches, player.isPlaying) {
+        dockAwake = true
+        if (player.isPlaying) { delay(4000); dockAwake = false }
+    }
 
     var showTuning by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(false) }
     var controlsTouched by remember { mutableIntStateOf(0) }
-    LaunchedEffect(showControls, controlsTouched) { if (showControls) { delay(5000); showControls = false } }
+    LaunchedEffect(showControls, controlsTouched) { if (showControls) { delay(6000); showControls = false } }
 
     val track = player.track
+    LaunchedEffect(track?.key, player.isPlaying) {
+        val t = track ?: return@LaunchedEffect
+        if (!player.isPlaying) return@LaunchedEffect
+        delay(30_000)
+        journal.recordPlay(t)
+    }
+    val songOffset = settings.offsetFor(track?.key)
+    val currentOffset by rememberUpdatedState(songOffset)
 
     // ---- Lyrics for the current song (cached per song; network failures retry next time) ----
     val lyricsCache = remember { mutableMapOf<String, LyricsResult>() }
-    val lyrics by produceState<LyricsResult?>(null, track?.key) {
+    val romanize = settings.romanize
+    var lyricsVersion by remember { mutableIntStateOf(0) }  // bumps after the sync editor saves
+    val lyrics by produceState<LyricsResult?>(null, track?.key, romanize, lyricsVersion) {
         value = null
         val t = track ?: return@produceState
-        value = lyricsCache[t.key]
-            ?: LrcLib.find(t).also { if (it != LyricsResult.Failed) lyricsCache[t.key] = it }
+        val cacheKey = t.key + if (romanize) "|r" else ""
+        value = lyricsCache[cacheKey]
+            ?: LrcLib.find(t, romanize, context.cacheDir, context.filesDir)
+                .also { if (it != LyricsResult.Failed) lyricsCache[cacheKey] = it }
     }
 
     val script = remember(player.hasAccess, track?.key, lyrics) {
@@ -292,10 +274,11 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
                     val t = buildTimeline(track.title, r.lyrics)
                     val lines: List<CharSequence> =
                         if (t.hasIntro) listOf(heading.first()) + t.lines.drop(1) else t.lines
-                    Script(lines, t.times, false, null, t.words, t.ends)
+                    Script(lines, t.times, false, r.note, t.words, t.ends)
                 }
                 is LyricsResult.Plain -> Script(
-                    r.lines, evenly(r.lines.size, track.durationMs), false, "Lyrics aren't synced for this song",
+                    r.lines, evenly(r.lines.size, track.durationMs), false,
+                    r.note ?: "Not synced yet: tap, then Sync lyrics to time them",
                 )
                 LyricsResult.Instrumental -> Script(heading, null, false, "Instrumental")
                 LyricsResult.NotLatin -> Script(heading, null, false, "No English lyrics for this song")
@@ -306,11 +289,11 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
     }
     val currentScript by rememberUpdatedState(script)
 
-    // ---- Layout and textures: per screen size (and script/weight), off the main thread ----
+    // ---- Layout and textures: per screen size (and script/weight/size), off the main thread ----
     var screen by remember { mutableStateOf(IntSize.Zero) }
-    val sheet by produceState<LyricSheet?>(null, screen, script, weight) {
+    val sheet by produceState<LyricSheet?>(null, screen, script, settings.weight, settings.textScale) {
         if (screen.width > 0) value = withContext(Dispatchers.Default) {
-            LyricSheet(script.lines, screen.width, screen.height, typeface, weight, script.loop)
+            LyricSheet(script.lines, screen.width, screen.height, typeface, settings.weight, script.loop, settings.textScale)
         }
     }
     val noiseTile by produceState<BitmapShader?>(null) {
@@ -372,17 +355,56 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
         s.keepOnly(t - 1..t + 1, t - 5..t + 5)
     }
 
-    // ---- Covers: the song's art (or the fallback), crossfading on change ----
-    val art = track?.art ?: fallbackCover
-    var cover by remember { mutableStateOf<ImageBitmap>(fallbackCover.asImageBitmap()) }
-    var previousCover by remember { mutableStateOf(cover) }
-    val coverFade = remember { Animatable(1f) }
-    LaunchedEffect(art) {
-        previousCover = cover
-        cover = art.asImageBitmap()
-        coverFade.snapTo(0f)
-        coverFade.animateTo(1f, tween(1400))
+    // ---- Covers ----
+    // A full-size copy when we can find one (the music app's is often small).
+    val hiRes by produceState<Cover?>(null, track?.key, track?.art != null, settings.sharperCovers) {
+        value = null
+        val t = track ?: return@produceState
+        if (settings.sharperCovers) value = ArtFetcher.find(t, t.art, context.cacheDir)
     }
+    var testCover by remember { mutableIntStateOf(-1) }
+    val testArt = remember(testCover) { if (testCover >= 0) TestCovers.make(testCover) else null }
+    val art = when {
+        track != null -> hiRes?.bitmap ?: track.art ?: fallbackCover
+        testArt != null -> testArt
+        else -> fallbackCover
+    }
+    val artSource = when {
+        track != null && hiRes != null -> hiRes!!.source
+        track?.art != null -> player.source ?: "app"
+        testArt != null -> "test"
+        else -> "fallback"
+    }
+
+    // The background, made per cover/screen/style off the main thread; crossfades on change.
+    // `artKey`: same picture? (A sharper copy of the same cover swaps in without a crossfade.)
+    val artKey = track?.key ?: "demo$testCover"
+    val backdrop by produceState<Backdrop?>(null, art, screen, settings.backdrop) {
+        if (screen.width > 0) value = withContext(Dispatchers.Default) {
+            Backdrop(art, screen.width, screen.height, settings.backdrop, artKey)
+        }
+    }
+    var shownBackdrop by remember { mutableStateOf<Backdrop?>(null) }
+    var previousBackdrop by remember { mutableStateOf<Backdrop?>(null) }
+    val backdropFade = remember { Animatable(1f) }
+    val fadeJob = remember { arrayOfNulls<Job>(1) }
+    LaunchedEffect(backdrop) {
+        val b = backdrop ?: return@LaunchedEffect
+        val shown = shownBackdrop
+        if (shown != null && shown.key == b.key && shown.style == b.style) {
+            shownBackdrop = b  // same picture, just sharper: any running fade carries on
+            return@LaunchedEffect
+        }
+        fadeJob[0]?.cancel()
+        previousBackdrop = shown
+        shownBackdrop = b
+        fadeJob[0] = scope.launch {
+            backdropFade.snapTo(if (shown == null) 1f else 0f)
+            backdropFade.animateTo(1f, tween(1400))
+            previousBackdrop = null
+        }
+    }
+
     val fallbackGrade = remember { Grade.of(fallbackCover) }
     val grade by produceState(fallbackGrade, art) { value = withContext(Dispatchers.Default) { Grade.of(art) } }
     val colorAnim = tween<Color>(1400)
@@ -390,15 +412,25 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
     val tint by animateColorAsState(grade.tint, colorAnim, label = "tint")
     val ice by animateColorAsState(grade.ice, colorAnim, label = "ice")
     val textColor by animateColorAsState(grade.text, colorAnim, label = "text")
-    // On a bright cover the lyrics turn dark instead of white (both the line on
-    // the glass and the ones behind it), so they read without a dark outline.
-    val floatAnim = tween<Float>(1400)
-    val inkMix by animateFloatAsState(smoothstep(0.55f, 0.75f, grade.bright), floatAnim, label = "inkMix")
-    val backBright by animateFloatAsState(grade.bright, floatAnim, label = "bright")
     val deepInk by animateColorAsState(grade.ink, colorAnim, label = "deepInk")
-    val ink by animateColorAsState(
-        lerp(Color.White, grade.ink, smoothstep(0.55f, 0.75f, grade.bright)), colorAnim, label = "ink",
-    )
+
+    // Readability, per line: how bright/busy the background is right behind it
+    // decides light vs dark text and how much the glass fogs behind it.
+    // Smoothed, so a line never flickers between the two.
+    val measured = remember { FloatArray(2) }
+    val slotInk = remember { FloatArray(2) }
+    val slotPlate = remember { FloatArray(2) }
+    val slotLum = remember { FloatArray(2) }
+    val slotLine = remember { intArrayOf(-1, -1) }
+    // The word being sung per slot, and its box (for the swell as it starts).
+    val slotWord = remember { intArrayOf(-1, -1) }
+    val slotWordLine = remember { intArrayOf(-1, -1) }
+    val wordBoxes = remember { arrayOf(FloatArray(4), FloatArray(4)) }
+    // Lines behind the glass: white, or the cover's deep ink where the background is bright.
+    val inkAt: (Float) -> Int = { y ->
+        val b = shownBackdrop?.brightnessAt(y) ?: 0f
+        lerp(Color.White, deepInk, smoothstep(0.56f, 0.70f, b)).toArgb()
+    }
 
     // ---- Weather events ----
     // A new song: the weather surges for a moment, then settles.
@@ -410,9 +442,9 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
     }
     // Lightning (Storm): a double flicker every so often.
     val flash = remember { Animatable(0f) }
-    LaunchedEffect(lightning, weather) {
+    LaunchedEffect(settings.lightning, settings.weather) {
         flash.snapTo(0f)
-        if (!lightning || weather != Weather.Rain) return@LaunchedEffect
+        if (!settings.lightning || settings.weather != Weather.Rain) return@LaunchedEffect
         while (true) {
             delay(Random.nextLong(6000, 16000))
             flash.animateTo(1f, tween(40))
@@ -435,31 +467,42 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
         var lastDraw = start
         var windowStart = start
         var frames = 0
+        var asked = Float.NaN
         while (true) {
             val now = withFrameNanos { it }
             val dt = ((now - last) / 1e9f).coerceAtMost(1f / 30f)
             last = now
+
+            val times = currentScript.times
+            if (times != null && player.track != null) {
+                val r = times.binarySearch(player.positionMs() + LEAD_MS - currentOffset)
+                val line = (if (r >= 0) r else -r - 2).coerceAtLeast(0)
+                if (line != targetLine) targetLine = line
+            }
+            val moving = sheet?.let { it.step(shownPos(it), dt) } == true || pos.isRunning
+            if (moving) motionTick++
+
             // Advancing the clock is what redraws the glass; skip frames to hit
             // the target rate (with some slack so 60 on a 60 Hz display isn't halved).
-            val draw = now - lastDraw >= 1_000_000_000L / currentFps * 9 / 10
-            if (draw) {
+            // Paused and untouched for a minute: stop redrawing altogether.
+            val frozen = !player.isPlaying && !moving &&
+                SystemClock.uptimeMillis() - lastTouch[0] > FREEZE_AFTER_MS
+            if (!frozen && now - lastDraw >= 1_000_000_000L / currentFps * 9 / 10) {
                 lastDraw = now
                 time = (now - start) / 1e9f
                 wipe?.update(SystemClock.uptimeMillis())
                 frames++
             }
-
-            val times = currentScript.times
-            if (times != null && player.track != null) {
-                val r = times.binarySearch(player.positionMs() + LEAD_MS - syncOffset)
-                val line = (if (r >= 0) r else -r - 2).coerceAtLeast(0)
-                if (line != targetLine) targetLine = line
+            // Tell the display what we need (Android 15+): high while lines move, else our rate.
+            if (Build.VERSION.SDK_INT >= 35) {
+                val want = if (moving) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH else currentFps.toFloat()
+                if (want != asked) { view.requestedFrameRate = want; asked = want }
             }
-
-            sheet?.let { if (it.step(shownPos(it), dt)) motionTick++ }
             if (now - windowStart >= 1_000_000_000L) {
                 fps = frames; frames = 0; windowStart = now
             }
+            // Frozen: check back a few times a second instead of every screen refresh.
+            if (frozen) delay(250)
         }
     }
 
@@ -468,7 +511,9 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
     // lyrics up/down) does tapping a line jump the song to it, so a quick tap
     // for the controls never seeks by accident.
     fun onTap(at: Offset) {
+        if (dream) return
         if (showControls) { showControls = false; return }
+        if (showTuning) { showTuning = false; return }
         val s = sheet
         val sc = currentScript
         val times = sc.times
@@ -479,7 +524,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
             if (i >= 0) {
                 // Jump the song there (a touch early, so the first word is heard).
                 view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                player.seekTo(times[i] + syncOffset - 250)
+                player.seekTo(times[i] + currentOffset - 250)
                 browseReturn?.cancel()
                 browse = 0f
                 scope.launch { pos.snapTo(shown) }  // glide on from where the view is now
@@ -489,12 +534,76 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
         if (player.track != null) showControls = true
     }
 
+    // The lyric line on the glass right now, as text (not the title card, gap dots or the demo).
+    val currentLine: String? = script.lines.getOrNull(focusLine)
+        ?.takeIf { !script.loop && it !is android.text.Spanned && it.toString() != GAP_DOTS }?.toString()
+
+    fun shareLine() {
+        val line = currentLine ?: return
+        scope.launch {
+            ShareCard.share(context, shownBackdrop, screen.width, screen.height, line, track, typeface, settings.weight)
+        }
+    }
+
+    /** Shares a starred line, over its own song's cover when it's saved on the phone. */
+    fun shareStar(star: Journal.Star) {
+        scope.launch {
+            val bd = if (star.key == track?.key) shownBackdrop else withContext(Dispatchers.IO) {
+                ArtFetcher.cached(star.key, context.cacheDir)?.let {
+                    Backdrop(it, screen.width, screen.height, settings.backdrop, star.key)
+                }
+            }
+            ShareCard.share(
+                context, bd, screen.width, screen.height, star.line,
+                Track(star.title, star.artist, "", 0, null), typeface, settings.weight,
+            )
+        }
+    }
+
+    // The home-screen widget follows along (only does anything if there is one).
+    LaunchedEffect(track?.key, track?.art, player.isPlaying, currentLine) {
+        WidgetSync.update(context, track, player.isPlaying, currentLine, fromApp = true)
+    }
+
+    // Back closes whatever is open (activity only: the screen saver has no back).
+    if (!dream) {
+        androidx.activity.compose.BackHandler(syncing || showJournal || showControls || showTuning) {
+            when {
+                syncing -> syncJob = null
+                showJournal -> showJournal = false
+                showControls -> showControls = false
+                else -> showTuning = false
+            }
+        }
+    }
+
+    // What the sync editor works on: the lyric text we have for this song.
+    val syncLines: List<String>? = when (val r = lyrics) {
+        is LyricsResult.Synced -> r.lyrics.lines
+        is LyricsResult.Plain -> r.lines
+        else -> null
+    }?.takeIf { it.isNotEmpty() }
+    val syncPublishable = when (val r = lyrics) {
+        is LyricsResult.Synced -> !r.romanized
+        is LyricsResult.Plain -> !r.romanized
+        else -> false
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
+            // Notice every touch (without taking it): wakes the dock, unfreezes the glass.
             .pointerInput(Unit) {
-                detectTapGestures(onTap = ::onTap, onLongPress = { showTuning = !showTuning })
+                awaitPointerEventScope {
+                    while (true) {
+                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                        if (e.type == PointerEventType.Press) markTouch()
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = ::onTap, onLongPress = { if (!dream) showTuning = !showTuning })
             }
             .pointerInput(Unit) {
                 // Sideways drag wipes the glass; up/down drag scrolls the lyrics
@@ -515,6 +624,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
                     change.consume()
                     val s = sheet
                     val now = SystemClock.uptimeMillis()
+                    lastTouch[0] = now
                     if (fresh) {
                         val sc = currentScript
                         val canBrowse = s != null && sc.times != null && !sc.loop && s.size > 1
@@ -533,7 +643,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
                 }
             }
     ) {
-        Spacer(
+        Box(
             Modifier
                 .fillMaxSize()
                 .onSizeChanged { screen = it }
@@ -544,13 +654,15 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
                     val noise = noiseTile
                     val patches = frostMap
                     val w = wipe
-                    if (s == null || noise == null || patches == null || w == null) {
+                    val bd = shownBackdrop
+                    if (s == null || noise == null || patches == null || w == null || bd == null) {
                         renderEffect = null; return@graphicsLayer
                     }
+                    val shader = shaderFor(level)
                     motionTick  // read so the layer updates with the springs
                     val p = shownPos(s)
                     val sc = currentScript
-                    val ms = player.positionMs() - syncOffset
+                    val ms = player.positionMs() - currentOffset
                     val cx = size.width / 2f
 
                     // Up to two lines on the glass: the one leaving and the one arriving.
@@ -568,6 +680,34 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
                         val (sweepRow, sweepX) = if (words != null && ready != null && player.track != null) {
                             line.sweepAt(sungChars(words, sc.ends?.getOrNull(i), sc.lines.getOrNull(i)?.length ?: 0, ms))
                         } else 99f to 0f
+                        // The word that just started swells for a moment: quick rise, soft fall.
+                        var pulse = 0f
+                        val wi = if (words != null && ready != null && player.isPlaying) currentWord(words, ms) else -1
+                        if (wi >= 0) {
+                            val since = (ms - words!![wi].ms).toFloat()
+                            if (since < 700f) {
+                                if (slotWord[slot] != wi || slotWordLine[slot] != i) {
+                                    line.wordBox(words[wi].start, words[wi].end, wordBoxes[slot])
+                                    slotWord[slot] = wi; slotWordLine[slot] = i
+                                }
+                                pulse = exp(-since / 170f) * smoothstep(0f, 45f, since) *
+                                    0.14f * (settings.bulge / 0.3f).coerceIn(0f, 1.5f) * f
+                            }
+                        }
+                        // Readability: measure the background behind this line.
+                        if (ready != null) {
+                            bd.measure(cx, cy, line.textWidth / 2f * k, line.textHeight / 2f * k, measured)
+                            val inkTarget = smoothstep(0.56f, 0.70f, measured[0])
+                            val plateTarget = smoothstep(0.07f, 0.18f, measured[1])
+                            if (slotLine[slot] != i) {  // a different line: start from its own values
+                                slotLine[slot] = i
+                                slotInk[slot] = inkTarget; slotPlate[slot] = plateTarget; slotLum[slot] = measured[0]
+                            } else {
+                                slotInk[slot] += (inkTarget - slotInk[slot]) * 0.08f
+                                slotPlate[slot] += (plateTarget - slotPlate[slot]) * 0.08f
+                                slotLum[slot] += (measured[0] - slotLum[slot]) * 0.08f
+                            }
+                        }
                         val u = SLOT_UNIFORMS[slot]
                         shader.setInputShader(u.text, line.textShader)
                         shader.setInputShader(u.glow, line.glowShader)
@@ -578,73 +718,83 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
                         // The dome is a bit bigger than the text so the edges curve away gently.
                         shader.setFloatUniform(u.radius, line.textWidth / 2f * 1.2f * k, line.textHeight / 2f * 1.5f * k)
                         shader.setFloatUniform(u.scale, k)
-                        shader.setFloatUniform(u.bulge, bulge * easeOutBack(f))
+                        shader.setFloatUniform(u.bulge, settings.bulge * easeOutBack(f))
                         shader.setFloatUniform(u.alpha, f)
                         shader.setFloatUniform(u.rows, line.rowEdges)
                         shader.setFloatUniform(u.sweepRow, sweepRow)
                         shader.setFloatUniform(u.sweepX, sweepX)
+                        shader.setFloatUniform(u.ink, slotInk[slot])
+                        shader.setFloatUniform(u.lum, slotLum[slot])
+                        shader.setFloatUniform(u.plate, slotPlate[slot])
+                        shader.setFloatUniform(u.wordBox, wordBoxes[slot])
+                        shader.setFloatUniform(u.wordPulse, pulse)
                     }
 
                     val t = tintMultiplier(tint)
                     val boost = surge.value
                     shader.setFloatUniform("iResolution", size.width, size.height)
                     shader.setFloatUniform("iTime", time)
-                    shader.setFloatUniform("weather", weather.id)
-                    shader.setFloatUniform("rainAmount", (intensity + boost * 0.45f).coerceAtMost(1f))
-                    shader.setFloatUniform("frost", (frost + boost * 0.15f).coerceAtMost(1f))
+                    shader.setFloatUniform("weather", settings.weather.id)
+                    shader.setFloatUniform("rainAmount", (settings.intensity + boost * 0.45f).coerceAtMost(1f))
+                    shader.setFloatUniform("frost", (settings.frost + boost * 0.15f).coerceAtMost(1f))
                     shader.setFloatUniform("flash", flash.value)
-                    shader.setFloatUniform("grain", grain)
+                    shader.setFloatUniform("grain", settings.grain)
                     shader.setFloatUniform("tilt", tilt.x, tilt.y)
+                    shader.setFloatUniform("lean", tilt.lean)
+                    shader.setFloatUniform("halation", settings.halation)
                     shader.setInputShader("noiseTile", noise)
                     shader.setInputShader("frostMap", patches)
                     shader.setInputShader("wipeMap", w.shader)
+                    shader.setInputShader("hazeMap", bd.haze)
                     shader.setFloatUniform("focusY", s.focusY)
                     shader.setFloatUniform("haloColor", halo.red, halo.green, halo.blue)
                     shader.setFloatUniform("tintColor", t[0], t[1], t[2])
                     shader.setFloatUniform("iceColor", ice.red, ice.green, ice.blue)
                     shader.setFloatUniform("textColor", textColor.red, textColor.green, textColor.blue)
                     shader.setFloatUniform("inkColor", deepInk.red, deepInk.green, deepInk.blue)
-                    shader.setFloatUniform("inkMix", inkMix)
-                    shader.setFloatUniform("backBright", backBright)
                     renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "sharp").asComposeRenderEffect()
                 }
-                // Behind the glass: cover(s) and the lines that aren't current.
-                // Redrawn only when they move (transitions, cover fades), not every frame.
+                // Behind the glass: the background (drifting slowly) and the lines that aren't current.
                 .drawBehind {
-                    drawCover(previousCover, 1f)
-                    drawCover(cover, coverFade.value)
-                    motionTick  // read so this redraws while lines move
-                    val s = sheet ?: return@drawBehind
-                    val argb = ink.toArgb()
-                    drawIntoCanvas { s.drawBehind(it.nativeCanvas, shownPos(s), argb) }
+                    val t = time  // redraw with the glass (the colour field drifts)
+                    motionTick    // and while lines move
+                    drawIntoCanvas { c ->
+                        val nc = c.nativeCanvas
+                        previousBackdrop?.draw(nc, size.width, size.height, t, 1f)
+                        shownBackdrop?.draw(nc, size.width, size.height, t, backdropFade.value)
+                        val s = sheet ?: return@drawIntoCanvas
+                        s.drawBehind(nc, shownPos(s), inkAt)
+                    }
                 }
         )
 
+        val overlay = syncing || showJournal
+        val dockVisible = track != null && !showControls && !showTuning && !overlay && !dream
+
         // Small status note ("No lyrics found"), out of the way at the bottom.
         AnimatedVisibility(
-            script.status != null && player.hasAccess && !showControls,
+            script.status != null && player.hasAccess && !showControls && !overlay,
             enter = fadeIn(), exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 28.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                .padding(bottom = if (dockVisible) 78.dp else 28.dp),
         ) {
             Text(script.status.orEmpty(), color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, fontFamily = uiFont)
         }
 
         // One-time hint about the gestures.
-        var showHint by remember { mutableStateOf(!prefs.getBoolean("hintShown", false)) }
-        LaunchedEffect(showHint, player.hasAccess) {
-            if (!showHint || !player.hasAccess) return@LaunchedEffect
-            delay(7000)
-            showHint = false
-            prefs.edit().putBoolean("hintShown", true).apply()
+        LaunchedEffect(settings.hintShown, player.hasAccess) {
+            if (settings.hintShown || !player.hasAccess) return@LaunchedEffect
+            delay(8000)
+            settings.hintShown = true
         }
         AnimatedVisibility(
-            showHint && player.hasAccess && !showControls && !showTuning,
+            !settings.hintShown && player.hasAccess && !showControls && !showTuning && !overlay && !dream,
             enter = fadeIn(tween(800)), exit = fadeOut(tween(800)),
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 24.dp),
         ) {
             Text(
                 "Tap for controls · swipe sideways to wipe the glass\n" +
-                    "swipe up or down to browse, then tap a line to jump to it · hold for settings",
+                    "swipe up or down to browse, then tap a line to jump to it",
                 color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, lineHeight = 18.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
@@ -653,354 +803,108 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface) {
             )
         }
 
-        // Transport controls (tap to show).
+        // The dock: always there while a song plays, fading back when untouched.
         AnimatedVisibility(
-            showControls && track != null, enter = fadeIn(tween(150)), exit = fadeOut(),
+            dockVisible, enter = fadeIn(tween(250)), exit = fadeOut(tween(150)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            if (track != null) Controls(player, track, uiFont, frameTime = { time }) { controlsTouched++ }
+            if (track != null) Dock(
+                player, track, clock = { time }, faded = !dockAwake,
+                onExpand = { showControls = true },
+                onSettings = { showTuning = true },
+                onInteract = ::markTouch,
+            )
         }
+
+        // The full controls.
+        AnimatedVisibility(
+            showControls && track != null && !overlay && !dream, enter = fadeIn(tween(150)), exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            if (track != null) ControlsPanel(
+                player, track, uiFont, clock = { time }, sleep = sleep,
+                onShare = ::shareLine,
+                starred = currentLine != null && journal.isStarred(track.key, currentLine),
+                onStar = currentLine?.let { line -> { journal.toggleStar(track, line); Unit } },
+                syncLabel = if ((lyrics as? LyricsResult.Synced) != null) "Re-time lyrics" else "Sync lyrics",
+                onSync = syncLines?.let { lines ->
+                    {
+                        showControls = false
+                        syncJob = SyncJob(track, lines, (lyrics as? LyricsResult.Synced)?.mine == true, syncPublishable)
+                    }
+                },
+                onJournal = { showControls = false; showJournal = true },
+            ) { controlsTouched++ }
+        }
+
+        // Tap-to-sync editor.
+        syncJob?.let { job ->
+            SyncEditor(
+                player, job.track, job.lines, mine = job.mine, canPublish = job.publishable,
+                userDir = context.filesDir, font = uiFont,
+            ) { changed ->
+                syncJob = null
+                if (changed) { lyricsCache.clear(); lyricsVersion++ }
+            }
+        }
+
+        // The journal.
+        if (showJournal) JournalScreen(journal, uiFont, onShare = ::shareStar) { showJournal = false }
 
         // First run: ask for access.
         AnimatedVisibility(
-            !player.hasAccess, enter = fadeIn(), exit = fadeOut(),
+            !player.hasAccess && !dream, enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             AccessCard(player, uiFont)
         }
 
-        // Settings (long-press).
+        // Settings (long-press, or the dock's sliders button).
         AnimatedVisibility(
-            showTuning, enter = fadeIn(), exit = fadeOut(),
+            showTuning && !overlay && !dream, enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
         ) {
-            var more by remember { mutableStateOf(false) }
             Box(Modifier.fillMaxSize()) {
-                DebugOverlay(fps, Modifier.align(Alignment.TopStart).statusBarsPadding().padding(16.dp))
-                Column(
-                    Modifier
+                DebugOverlay(
+                    lines = {
+                        listOf(
+                            "$fps fps · ${screen.width}×${screen.height}",
+                            "quality ${listOf("full", "lighter", "lightest")[level]}" +
+                                if (settings.quality == Quality.Auto) " (auto)" else " (fixed)",
+                            "headroom " + thermal.headroom.let { if (it.isFinite()) "%.2f".format(it) else "n/a" } +
+                                " · battery " + thermal.batteryTemp.let { if (it.isFinite()) "%.1f°C".format(it) else "n/a" },
+                            "cover ${art.width}×${art.height} ($artSource)",
+                            "app ${player.source ?: "-"} · queue ${player.queueSize}",
+                            "buttons: " + player.customActions.joinToString { it.name.toString() }.ifEmpty { "none" },
+                        )
+                    },
+                    modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(12.dp),
+                )
+                SettingsPanel(
+                    settings, songKey = track?.key, testCover = testCover, onTestCover = { testCover = it },
+                    onJournal = { showTuning = false; showJournal = true },
+                    modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(top = 64.dp, start = 16.dp, end = 16.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Label("Look")
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (p in PRESETS) {
-                            val on = weather == p.weather && abs(intensity - p.intensity) < 0.01f &&
-                                abs(frost - p.frost) < 0.01f && lightning == p.lightning
-                            Chip(p.name, on) {
-                                weather = p.weather; intensity = p.intensity; frost = p.frost; lightning = p.lightning
-                            }
-                        }
-                    }
-                    val sign = if (syncOffset > 0) "+" else ""
-                    Label("Lyrics timing: $sign$syncOffset ms  (− earlier · + later)")
-                    Slider(
-                        value = syncOffset.toFloat(), onValueChange = { syncOffset = (it / 50f).roundToInt() * 50 },
-                        valueRange = -1500f..1500f, modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        if (more) "Less ▴" else "More ▾",
-                        color = Color.White, fontSize = 13.sp,
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { more = !more }.padding(vertical = 6.dp),
-                    )
-                    if (more) {
-                        Label("Weather")
-                        Row(
-                            Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            for (w in Weather.entries) Chip(w.label, weather == w) { weather = w }
-                            if (weather == Weather.Rain) Chip("Lightning", lightning) { lightning = !lightning }
-                        }
-                        Label("Amount")
-                        Slider(value = intensity, onValueChange = { intensity = it }, modifier = Modifier.fillMaxWidth())
-                        Label("Frost")
-                        Slider(value = frost, onValueChange = { frost = it }, modifier = Modifier.fillMaxWidth())
-                        Label("Bulge")
-                        Slider(
-                            value = bulge, onValueChange = { bulge = it }, valueRange = 0f..0.5f,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Label("Film grain")
-                        Slider(value = grain, onValueChange = { grain = it }, modifier = Modifier.fillMaxWidth())
-                        Label("Frame rate (higher = smoother, more battery)")
-                        Row(
-                            Modifier.padding(vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Chip("60 fps", !smooth) { smooth = false }
-                            Chip("120 fps", smooth) { smooth = true }
-                            Chip("Keep screen on", keepAwake) { keepAwake = !keepAwake }
-                        }
-                        Label("Font weight: ${weightDraft.roundToInt()}")
-                        Slider(
-                            value = weightDraft, onValueChange = { weightDraft = it },
-                            onValueChangeFinished = { weight = (weightDraft / 50f).roundToInt() * 50 },
-                            valueRange = 300f..900f, modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
+                        .padding(top = 116.dp, start = 16.dp, end = 16.dp, bottom = 16.dp),
+                )
             }
         }
     }
 }
 
-@Composable
-private fun Label(text: String) = Text(text, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
-
-@Composable
-private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) Color.White else Color.White.copy(alpha = 0.12f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-    ) {
-        Text(label, color = if (selected) Color(0xFF0B1020) else Color.White, fontSize = 13.sp)
+/** Index of the word being sung at `ms` (the last one started), or -1 before the first. */
+private fun currentWord(words: List<Word>, ms: Long): Int {
+    var lo = 0
+    var hi = words.size - 1
+    var found = -1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (words[mid].ms <= ms) { found = mid; lo = mid + 1 } else hi = mid - 1
     }
+    return found
 }
 
 /** Plain (untimed) lyrics: spread the lines evenly over the song. Rough, but it moves. */
 private fun evenly(n: Int, durationMs: Long): List<Long>? =
     if (durationMs <= 0 || n == 0) null else List(n) { it * durationMs / n }
-
-private fun clock(ms: Long): String {
-    val s = (ms / 1000).coerceAtLeast(0)
-    return "%d:%02d".format(s / 60, s % 60)
-}
-
-@Composable
-private fun Controls(
-    player: NowPlaying,
-    track: Track,
-    font: FontFamily,
-    frameTime: () -> Float,
-    onInteract: () -> Unit,
-) {
-    val duration = track.durationMs.coerceAtLeast(1)
-    var scrub by remember { mutableStateOf<Float?>(null) }  // 0..1 while dragging the bar
-    val position by produceState(player.positionMs(), track.key) {
-        while (true) { value = player.positionMs(); delay(250) }
-    }
-    val shownMs = scrub?.let { (it * duration).toLong() } ?: position
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            // Fade from clear to dark so the controls stand out on any cover.
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f), Color.Black.copy(alpha = 0.85f))
-                )
-            )
-            // Taps anywhere on the panel stay here: they never reach the lyrics behind.
-            .pointerInput(Unit) { detectTapGestures { onInteract() } }
-            .navigationBarsPadding()
-            .padding(start = 28.dp, end = 28.dp, top = 64.dp, bottom = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            track.title, color = Color.White, fontSize = 17.sp, fontFamily = font,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            track.artist, color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, fontFamily = font,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(10.dp))
-        // Progress bar: tap or drag to move through the song. Redraws every frame via frameTime().
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(32.dp)
-                .pointerInput(track.key) {
-                    detectTapGestures { o ->
-                        onInteract()
-                        player.seekTo(((o.x / size.width).coerceIn(0f, 1f) * duration).toLong())
-                    }
-                }
-                .pointerInput(track.key) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { o -> scrub = (o.x / size.width).coerceIn(0f, 1f); onInteract() },
-                        onDragEnd = {
-                            scrub?.let { player.seekTo((it * duration).toLong()) }
-                            scrub = null
-                        },
-                        onDragCancel = { scrub = null },
-                    ) { change, _ ->
-                        change.consume()
-                        scrub = (change.position.x / size.width).coerceIn(0f, 1f)
-                        onInteract()
-                    }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(Modifier.fillMaxWidth().height(16.dp)) {
-                frameTime()
-                val p = scrub ?: (player.positionMs().toFloat() / duration).coerceIn(0f, 1f)
-                val bar = (if (scrub != null) 6.dp else 4.dp).toPx()
-                val top = (size.height - bar) / 2f
-                val r = CornerRadius(bar / 2f)
-                drawRoundRect(Color.White.copy(alpha = 0.22f), Offset(0f, top), Size(size.width, bar), r)
-                drawRoundRect(Color.White, Offset(0f, top), Size(size.width * p, bar), r)
-                drawCircle(Color.White, (if (scrub != null) 8.dp else 5.dp).toPx(), Offset(size.width * p, size.height / 2f))
-            }
-        }
-        Row(Modifier.fillMaxWidth()) {
-            Text(clock(shownMs), color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
-            Spacer(Modifier.weight(1f))
-            Text("−" + clock(duration - shownMs), color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
-        }
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(32.dp), verticalAlignment = Alignment.CenterVertically) {
-            TransportButton(Glyph.Previous, 60.dp, filled = false) { onInteract(); player.previous() }
-            TransportButton(if (player.isPlaying) Glyph.Pause else Glyph.Play, 80.dp, filled = true) {
-                onInteract(); player.playPause()
-            }
-            TransportButton(Glyph.Next, 60.dp, filled = false) { onInteract(); player.next() }
-        }
-    }
-}
-
-private enum class Glyph { Previous, Play, Pause, Next }
-
-/**
- * Round transport button. Reacts the instant it's touched (shrinks + a light
- * tick), so it never feels like it's waiting on the music app.
- */
-@Composable
-private fun TransportButton(glyph: Glyph, diameter: Dp, filled: Boolean, onClick: () -> Unit) {
-    val view = LocalView.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.86f else 1f, spring(stiffness = 900f), label = "press")
-    Box(
-        Modifier
-            .size(diameter)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(CircleShape)
-            .background(if (filled) Color.White else Color.White.copy(alpha = 0.16f))
-            .clickable(interactionSource = interaction, indication = null) {
-                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                onClick()
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        val ink = if (filled) Color(0xFF0B1020) else Color.White
-        Canvas(Modifier.size(diameter * 0.36f)) {
-            val w = size.width
-            val h = size.height
-            fun triangle(from: Float, to: Float) = drawPath(
-                Path().apply { moveTo(from, 0f); lineTo(to, h / 2f); lineTo(from, h); close() }, ink,
-            )
-            when (glyph) {
-                Glyph.Play -> triangle(w * 0.14f, w * 0.98f)  // nudged right: looks centred
-                Glyph.Pause -> {
-                    drawRect(ink, Offset(w * 0.14f, 0f), Size(w * 0.26f, h))
-                    drawRect(ink, Offset(w * 0.60f, 0f), Size(w * 0.26f, h))
-                }
-                Glyph.Next -> {
-                    triangle(0f, w * 0.78f)
-                    drawRect(ink, Offset(w * 0.8f, 0f), Size(w * 0.16f, h))
-                }
-                Glyph.Previous -> {
-                    triangle(w, w * 0.22f)
-                    drawRect(ink, Offset(w * 0.04f, 0f), Size(w * 0.16f, h))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AccessCard(player: NowPlaying, font: FontFamily) {
-    Column(
-        Modifier
-            .navigationBarsPadding()
-            .padding(20.dp)
-            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(22.dp))
-            .padding(22.dp)
-    ) {
-        Text("See what's playing", color = Color.White, fontSize = 18.sp, fontFamily = font)
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "Halation follows the song in Spotify through Android's media controls. " +
-                "Android lists this as \"notification access\", but Halation only looks at the " +
-                "music session. It never reads your notifications.",
-            color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp, lineHeight = 19.sp,
-        )
-        Spacer(Modifier.height(16.dp))
-        Pill("Allow access", strong = true) { player.openAccessSettings() }
-        Spacer(Modifier.height(16.dp))
-        Text(
-            "Switch greyed out? Android blocks this for apps installed outside the Play Store " +
-                "until you allow it: App info → ⋮ (top right) → Allow restricted settings. Then try again.",
-            color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp, lineHeight = 17.sp,
-        )
-        Spacer(Modifier.height(10.dp))
-        Pill("Open App info", strong = false) { player.openAppInfo() }
-    }
-}
-
-@Composable
-private fun Pill(label: String, strong: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (strong) Color.White else Color.White.copy(alpha = 0.12f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 10.dp)
-    ) {
-        Text(label, color = if (strong) Color.Black else Color.White, fontSize = 14.sp)
-    }
-}
-
-/** Draws an image filling the area, cropping the overflow (like CSS "object-fit: cover"). */
-private fun DrawScope.drawCover(img: ImageBitmap, alpha: Float) {
-    if (alpha <= 0f) return
-    val scale = maxOf(size.width / img.width, size.height / img.height)
-    val w = (img.width * scale).roundToInt()
-    val h = (img.height * scale).roundToInt()
-    drawImage(
-        img,
-        srcOffset = IntOffset.Zero,
-        srcSize = IntSize(img.width, img.height),
-        dstOffset = IntOffset(((size.width - w) / 2f).roundToInt(), ((size.height - h) / 2f).roundToInt()),
-        dstSize = IntSize(w, h),
-        alpha = alpha,
-    )
-}
-
-@Composable
-private fun DebugOverlay(fps: Int, modifier: Modifier) {
-    val view = LocalView.current
-    var hdr by remember { mutableStateOf("HDR: checking…") }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val d = view.display
-            hdr = when {
-                Build.VERSION.SDK_INT < 34 -> "HDR: needs Android 14+"
-                d == null -> "HDR: no display"
-                !d.isHdrSdrRatioAvailable -> "HDR headroom: not available"
-                else -> "HDR headroom: %.2fx".format(d.hdrSdrRatio)
-            }
-            delay(1000)
-        }
-    }
-    Text(
-        "$fps fps · ${view.width}×${view.height}\n$hdr",
-        color = Color.White,
-        fontSize = 12.sp,
-        fontFamily = FontFamily.Monospace,
-        modifier = modifier.background(Color.Black.copy(alpha = 0.4f)).padding(6.dp),
-    )
-}
