@@ -5,13 +5,17 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 
 /**
+ * The phone's tilt, updated by the gravity sensor.
+ *
+ * Deliberately not Compose state: the glass reads it whenever it redraws
+ * anyway (the rain's own clock), so a sensor reading never causes a redraw
+ * by itself. (It used to: 30 extra frames a second, even with the glass frozen.)
+ *
  * @property x, y how far the phone is tilted from the way you're holding it,
  *   roughly -1..1 on each axis. Whatever angle you hold it at slowly becomes
  *   "neutral", so only movement registers, not posture (for the parallax).
@@ -19,13 +23,19 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
  *   down, + = toward the right edge (about -0.5..0.5). Changes slowly, like water
  *   would: the rain runs along it.
  */
-class TiltState(val x: Float, val y: Float, val lean: Float)
+class Tilt {
+    @Volatile var x = 0f; private set
+    @Volatile var y = 0f; private set
+    @Volatile var lean = 0f; private set
+
+    internal fun set(x: Float, y: Float, lean: Float) { this.x = x; this.y = y; this.lean = lean }
+}
 
 /** Reads the gravity sensor, only while the app is on screen. */
 @Composable
-fun rememberTilt(): State<TiltState> {
+fun rememberTilt(): Tilt {
     val context = LocalContext.current
-    val tilt = remember { mutableStateOf(TiltState(0f, 0f, 0f)) }
+    val tilt = remember { Tilt() }
 
     LifecycleResumeEffect(Unit) {
         val sensors = context.getSystemService(SensorManager::class.java)
@@ -49,11 +59,10 @@ fun rememberTilt(): State<TiltState> {
                 val downY = gy
                 val slope = if (downY > 0.3f) (downX / downY).coerceIn(-0.5f, 0.5f) else 0f
                 // Smooth out sensor jitter; the lean changes over about a second.
-                val old = tilt.value
-                tilt.value = TiltState(
-                    old.x + (tx - old.x) * 0.35f,
-                    old.y + (ty - old.y) * 0.35f,
-                    old.lean + (slope - old.lean) * 0.04f,
+                tilt.set(
+                    tilt.x + (tx - tilt.x) * 0.35f,
+                    tilt.y + (ty - tilt.y) * 0.35f,
+                    tilt.lean + (slope - tilt.lean) * 0.04f,
                 )
             }
 

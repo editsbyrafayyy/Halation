@@ -8,18 +8,22 @@ import android.os.PowerManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 
 /**
  * Watches how warm the phone is, and picks a quality level for the glass:
- *   0 = full, 1 = lighter (fewer blur samples, at most ~45 fps),
- *   2 = lightest (pre-blurred frost, 30 fps).
+ *   0 = full, 1 = lighter (fewer blur samples, at most 30 fps at rest),
+ *   2 = lightest (pre-blurred frost, 20 fps at rest, 30 while lines move).
  *
  * Uses Android's thermal headroom (how close the phone is to slowing itself
  * down: 1.0 = throttling) when the phone reports it, and battery temperature
- * otherwise. Levels step down early and step back up only once clearly cooler,
- * so they don't flap back and forth.
+ * otherwise. Levels step down early (a warm phone in the hand is the problem,
+ * not only a throttling one) and step back up only once clearly cooler, so
+ * they don't flap back and forth.
+ *
+ * Also notices the phone's battery saver.
  */
 class ThermalMonitor(private val context: Context) {
     /** Thermal headroom forecast for 10 s ahead; NaN if the phone doesn't report it. */
@@ -28,6 +32,8 @@ class ThermalMonitor(private val context: Context) {
     var batteryTemp by mutableFloatStateOf(Float.NaN); private set
     /** The automatic quality level, 0..2. */
     var level by mutableIntStateOf(0); private set
+    /** The phone's battery saver is on. */
+    var saver by mutableStateOf(false); private set
 
     private val power = context.getSystemService(PowerManager::class.java)
 
@@ -46,11 +52,13 @@ class ThermalMonitor(private val context: Context) {
         batteryTemp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
             ?.takeIf { it != Int.MIN_VALUE }?.div(10f) ?: Float.NaN
 
+        saver = power.isPowerSaveMode
+
         val h = headroom
         val t = batteryTemp
         level = when {
-            h.isFinite() -> step(level, h, up1 = 0.80f, up2 = 0.95f, down1 = 0.70f, down2 = 0.85f)
-            t.isFinite() -> step(level, t, up1 = 40f, up2 = 43f, down1 = 38f, down2 = 41f)
+            h.isFinite() -> step(level, h, up1 = 0.62f, up2 = 0.78f, down1 = 0.52f, down2 = 0.68f)
+            t.isFinite() -> step(level, t, up1 = 38f, up2 = 41f, down1 = 36.5f, down2 = 39.5f)
             else -> 0
         }
     }
