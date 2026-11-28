@@ -1,8 +1,21 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     kotlin("android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Release signing, from environment variables (CI) or keystore.properties (your
+// machine; gitignored). Neither present: release builds come out unsigned.
+// The keystore itself is never committed.
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use(::load)
+}
+fun signing(env: String, prop: String): String? = System.getenv(env) ?: keystoreProps.getProperty(prop)
+val releaseStore = signing("HALATION_KEYSTORE", "storeFile")
+
 android {
     namespace = "dev.halation"
     compileSdk = 35
@@ -10,8 +23,25 @@ android {
         applicationId = "dev.halation"
         minSdk = 33 // AGSL RuntimeShader needs Android 13
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        // CI passes these from the release tag (v0.2 -> 0.2) and the run number.
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
+        versionName = (project.findProperty("versionName") as String?) ?: "0.1"
+    }
+    signingConfigs {
+        if (releaseStore != null) create("release") {
+            storeFile = file(releaseStore)
+            storePassword = signing("HALATION_KEYSTORE_PASSWORD", "storePassword")
+            keyAlias = signing("HALATION_KEY_ALIAS", "keyAlias")
+            keyPassword = signing("HALATION_KEY_PASSWORD", "keyPassword")
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (releaseStore != null) signingConfig = signingConfigs.getByName("release")
+        }
     }
     buildFeatures { compose = true }
     compileOptions {
