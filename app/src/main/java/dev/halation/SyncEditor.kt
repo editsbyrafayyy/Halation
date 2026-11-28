@@ -64,6 +64,8 @@ fun SyncEditor(
     canPublish: Boolean,
     userDir: File,
     font: FontFamily,
+    /** The user's timing was removed; `saved` is what it was (for undo). */
+    onRemoved: (saved: String) -> Unit,
     onClose: (changed: Boolean) -> Unit,
 ) {
     val view = LocalView.current
@@ -129,7 +131,9 @@ fun SyncEditor(
                     if (mine) {
                         Spacer(Modifier.height(10.dp))
                         Pill("Remove my timing", strong = false) {
+                            val saved = UserLyrics.read(userDir, track)
                             UserLyrics.remove(userDir, track)
+                            saved?.let(onRemoved)
                             onClose(true)
                         }
                     }

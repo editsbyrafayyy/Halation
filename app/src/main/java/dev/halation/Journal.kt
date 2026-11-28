@@ -88,6 +88,14 @@ class Journal(dir: File) {
         save(starsFile, stars.map(::json))
     }
 
+    /** Puts a removed star back where it was (undo). */
+    fun restore(s: Star) {
+        if (stars.any { it.key == s.key && it.line == s.line }) return
+        val at = stars.indexOfFirst { it.at < s.at }.let { if (it < 0) stars.size else it }
+        stars.add(at, s)
+        save(starsFile, stars.map(::json))
+    }
+
     private fun save(f: File, items: List<JSONObject>) {
         val text = JSONArray(items).toString()  // made now, on the main thread; written in the background
         writer.execute { runCatching { f.writeText(text) } }
@@ -115,7 +123,13 @@ class Journal(dir: File) {
 
 /** The journal screen: starred lines, and what you've played, by day. */
 @Composable
-fun JournalScreen(journal: Journal, font: FontFamily, onShare: (Journal.Star) -> Unit, onClose: () -> Unit) {
+fun JournalScreen(
+    journal: Journal,
+    font: FontFamily,
+    onShare: (Journal.Star) -> Unit,
+    onRemove: (Journal.Star) -> Unit,
+    onClose: () -> Unit,
+) {
     var tab by remember { mutableStateOf(0) }
     val zone = remember { ZoneId.systemDefault() }
     val dayFormat = remember { DateTimeFormatter.ofPattern("EEE d MMM") }
@@ -153,7 +167,7 @@ fun JournalScreen(journal: Journal, font: FontFamily, onShare: (Journal.Star) ->
 
         if (tab == 0) {
             if (journal.stars.isEmpty()) Hint(
-                "Nothing starred yet. When a line you love is on the glass, open the controls and tap Star line.",
+                "Nothing starred yet. When a line you love is on the glass, hold it and tap Star.",
             )
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(journal.stars, key = { it.key + it.line + it.at }) { s ->
@@ -173,7 +187,7 @@ fun JournalScreen(journal: Journal, font: FontFamily, onShare: (Journal.Star) ->
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Chip("Share", false) { onShare(s) }
-                            Chip("Remove", false) { journal.remove(s) }
+                            Chip("Remove", false) { onRemove(s) }
                         }
                     }
                 }
