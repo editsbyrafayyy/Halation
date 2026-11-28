@@ -39,6 +39,9 @@ uniform float frost;         // 0 = clear glass, 1 = heavy frost
 uniform float2 tilt;         // phone tilt, roughly -1..1 on each axis
 uniform float lean;          // which way is down on the screen (slope, + = right): rain runs that way
 uniform float halation;      // warm red glow around bright light, like film, 0..1
+uniform float4 clearBox;     // a region where the glass clears (the cover coming into focus): l, t, r, b
+uniform float clearAmount;   // 0 = frosted as usual .. 1 = that region mostly clear
+uniform float defocus;       // 0..1: a song changing, the view behind the glass goes soft and comes back
 
 uniform shader sharp;        // live layer behind the glass: cover + other lyric lines
 
@@ -266,8 +269,10 @@ float3 lyricLine(float3 col, float2 fragCoord, float2 refr, float2 ca, float3 ha
     float3 normal = normalize(float3(d * .9, max(z, .05)));
     float3 light3 = normalize(float3(-.35 - tilt.x * .5, -.55 - tilt.y * .5, .75));
     float light = clamp(dot(normal, light3), 0., 1.);
-    float shade = mix(.6, 1.08, light);        // darker as it curves away
-    float shine = pow(light, 24.) * mix(.5, .25, ink);  // small bright highlight
+    // A flat line (title card, or bulge off) isn't shaded like a dome.
+    float dome = clamp(bump / .12, 0., 1.);
+    float shade = mix(1., mix(.6, 1.08, light), dome);        // darker as it curves away
+    float shine = pow(light, 24.) * mix(.5, .25, ink) * dome;  // small bright highlight
     float3 tc = mix(textColor, inkColor, ink);
     float3 text = (lyc * tc * shade + shine * float(ly.a)) * alpha * lit;
 
@@ -307,6 +312,8 @@ half4 main(float2 fragCoord) {
     float2 c = float2(0.);
     float2 n = float2(0.);
     float2 e = float2(.001, 0.);
+    // Where a finger has wiped the frost; it creeps back over a few seconds.
+    float wiped = float(wipeMap.eval(fragCoord).a);
     if (weather < .5) {
         // Rain: static drops plus two layers of sliding drops with trails.
         float staticDrops = smoothstep(-.5, 1., rainAmount) * 2.;
@@ -326,13 +333,28 @@ half4 main(float2 fragCoord) {
         float cy = smoothstep(.3, 1., StaticDrops(mu + e.yx, tm) * m);
         n = float2(cx - c.x, cy - c.x) * .6;
     }
+    // Wet wipes: a wiped patch is left beaded with water while the frost
+    // creeps back (worked out only where there's been a wipe).
+    if (wiped > .02) {
+        float2 wu = uv * 2.4 + float2(3.1, 7.7);
+        float wt = t * .35;
+        float wet = smoothstep(.02, .45, wiped);
+        float b0 = smoothstep(.3, 1., StaticDrops(wu, wt) * 1.4) * wet;
+        float bx = smoothstep(.3, 1., StaticDrops(wu + e, wt) * 1.4) * wet;
+        float by = smoothstep(.3, 1., StaticDrops(wu + e.yx, wt) * 1.4) * wet;
+        n += float2(bx - b0, by - b0) * .8;
+        c.x = max(c.x, b0);
+    }
 
     // Where the frost survives: 1 = frosted, 0 = melted clear.
     float dropMask = smoothstep(.1, .2, c.x);
     float glass = mix(1. - c.y * .85, 0., dropMask);
-    // A finger wipe clears the frost; it creeps back over a few seconds.
-    float wiped = float(wipeMap.eval(fragCoord).a);
+    // A finger wipe clears the frost.
     glass *= 1. - wiped * .92;
+    // The cover coming into focus (no lyrics to read): the glass over it clears.
+    float2 inLo = smoothstep(clearBox.xy - 40., clearBox.xy + 40., fragCoord);
+    float2 inHi = smoothstep(clearBox.zw + 40., clearBox.zw - 40., fragCoord);
+    float cleared = clearAmount * inLo.x * inLo.y * inHi.x * inHi.y;
 
     // ---- Looking through the glass ----
     float2 center = .5 * iResolution;
@@ -359,6 +381,7 @@ half4 main(float2 fragCoord) {
     float bottom = smoothstep(.35, 0., UV.y);
     float focus = smoothstep(.08, .4, abs(fragCoord.y - focusY) / iResolution.y);
     float thickness = clamp(frost * (.45 + (patches - .5) * .9 + edge * .3 + bottom * .2 + focus * .4), 0., 1.);
+    thickness *= 1. - cleared * .6;
     // Readability: on a busy background, the glass right behind the line
     // fogs over a little more (like breath on a window), blurring the clutter
     // away instead of darkening it.
@@ -367,19 +390,22 @@ half4 main(float2 fragCoord) {
     thickness = mix(thickness, max(thickness, .8), clamp(pm, 0., 1.));
 
     // Frosted glass scatters light: each pixel sees a slightly random nearby point.
-    float2 jitter = (float2(nz.rg) - .5) * mix(2., 22., thickness);
+    float2 jitter = (float2(nz.rg) - .5) * mix(2., 22., thickness) * (1. + defocus * .8);
     float3 scattered = float3(sharp.eval(inside(behind + jitter)).rgb);
 
     // Haze: average points on a spiral, turned randomly per pixel.
     // Thicker frost = wider spiral = blurrier.
-    float rad = mix(14., 64., thickness);
+    float rad = mix(14., 64., thickness) * (1. + defocus * .9);
     float rot = fract(float(nz.r + nz.g) * 37.13) * 6.2832;
     float3 haze = float3(0.);
+    // Each point turns by the golden angle from the last (rotated step by step:
+    // two trig calls per pixel instead of two per point).
+    float2 dir = float2(cos(rot), sin(rot));
     for (int i = 0; i < HAZE_TAPS; i++) {
         float fi = float(i);
-        float a = fi * 2.39996 + rot;          // golden angle
         float r = sqrt((fi + .5) / float(HAZE_TAPS)) * rad;
-        haze += float3(sharp.eval(inside(behind + float2(cos(a), sin(a)) * r)).rgb);
+        haze += float3(sharp.eval(inside(behind + dir * r)).rgb);
+        dir = float2(dir.x * -.7373667 - dir.y * .6754927, dir.x * .6754927 + dir.y * -.7373667);
     }
     haze /= float(HAZE_TAPS);
     haze = mix(haze, float3(hazeMap.eval(behind).rgb), HAZE_MAP);
@@ -390,6 +416,10 @@ half4 main(float2 fragCoord) {
     float g = fract(float(noiseTile.eval(floor(fragCoord / 2.) + .5).r) * 91.7);
     frosted += step(.9975, g) * thickness * (.5 + .5 * sin(iTime * 1.5 + g * 80.)) * .35;  // glints
 
+    // (Cleared for the cover, except where a line needs the fog to be read.)
+    glass *= 1. - cleared * .7 * (1. - clamp(pm, 0., 1.));
+    // A song changing: even through the drops, the view goes soft for a moment (a focus pull).
+    clearCol = mix(clearCol, haze, defocus * .6);
     float3 col = mix(clearCol, frosted, glass);
     col += wiped * (1. - wiped) * .1;  // faint wet edge where the wipe ends
 
@@ -452,6 +482,8 @@ half4 main(float2 fragCoord) {
     // ---- Film grain, changing 24 times a second like real film ----
     float2 grainShift = float2(mod(floor(iTime * 24.), 97.) * 37., mod(floor(iTime * 24.), 89.) * 53.);
     col += (float(noiseTile.eval(fragCoord + grainShift).g) - .5) * .1 * grain;
+    // Dither: half a step of noise, so smooth gradients never show bands.
+    col += (float(nz.r) - .5) / 255.;
 
     return half4(half3(col), 1.);
 }
