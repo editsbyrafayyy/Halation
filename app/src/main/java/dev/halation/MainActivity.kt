@@ -521,11 +521,11 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
 
     // ---- Covers: the background for each song, made off the main thread ----
     var artInfo by remember { mutableStateOf("") }
-    val builtBackdrop by produceState<Backdrop?>(
-        null, sceneKey, screen, styleNow, settings.sharperCovers, artSig,
     // Which picture the app sent (not just whether): apps sometimes send the last
     // song's cover with the new song, then the right one a moment later.
     val artSig = remember(track?.art) { track?.art?.let(ArtFetcher::signature) }
+    val builtBackdrop by produceState<Backdrop?>(
+        null, sceneKey, screen, styleNow, settings.sharperCovers, artSig,
     ) {
         if (screen.width == 0) return@produceState
         val w = screen.width
@@ -981,6 +981,28 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         }
     }
 
+    /** A song picked from the queue. Undo goes back to the song before, where it was. */
+    fun playFromQueue(e: NowPlaying.QueueEntry) {
+        val t = player.track ?: return
+        val back = player.activeQueueId
+        val from = player.positionMs()
+        scope.launch {
+            leaving.animateTo(1f, tween(260))
+            delay(1600)
+            if (scene?.key == t.key) leaving.animateTo(0f, tween(400))
+        }
+        player.playQueueItem(e.id)
+        undo = Undo("Playing ${e.title.ifBlank { "song" }}") {
+            if (back < 0) return@Undo
+            scope.launch {
+                player.playQueueItem(back)
+                withTimeoutOrNull(4000) { snapshotFlow { player.track?.key }.first { it == t.key } } ?: return@launch
+                delay(200)
+                player.seekTo(from)
+            }
+        }
+    }
+
     /** Next/previous. The lines start to leave the moment it's pressed. */
     fun skip(next: Boolean) {
         val t = player.track ?: return
@@ -1016,28 +1038,6 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
     fun toggleStar(t: Track, line: String) {
         val existing = journal.stars.firstOrNull { it.key == t.key && it.line == line }
         if (existing != null) {
-    /** A song picked from the queue. Undo goes back to the song before, where it was. */
-    fun playFromQueue(e: NowPlaying.QueueEntry) {
-        val t = player.track ?: return
-        val back = player.activeQueueId
-        val from = player.positionMs()
-        scope.launch {
-            leaving.animateTo(1f, tween(260))
-            delay(1600)
-            if (scene?.key == t.key) leaving.animateTo(0f, tween(400))
-        }
-        player.playQueueItem(e.id)
-        undo = Undo("Playing ${e.title.ifBlank { "song" }}") {
-            if (back < 0) return@Undo
-            scope.launch {
-                player.playQueueItem(back)
-                withTimeoutOrNull(4000) { snapshotFlow { player.track?.key }.first { it == t.key } } ?: return@launch
-                delay(200)
-                player.seekTo(from)
-            }
-        }
-    }
-
             journal.remove(existing)
             undo = Undo("Star removed") { journal.restore(existing) }
         } else {
@@ -1350,6 +1350,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         ) {
             when {
                 syncing -> syncJob = null
+                showQueue -> showQueue = false
                 showPicker -> showPicker = false
                 showAllLyrics -> showAllLyrics = false
                 showJournal -> showJournal = false
@@ -1385,8 +1386,8 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                     CustomAccessibilityAction(if (player.isPlaying) "Pause" else "Play") { player.playPause(); true },
                     CustomAccessibilityAction("Next song") { skip(true); true },
                     CustomAccessibilityAction("Previous song") { skip(false); true },
-                showQueue -> showQueue = false
                     CustomAccessibilityAction("All lyrics") { showAllLyrics = true; true },
+                    CustomAccessibilityAction("Queue") { showQueue = true; true },
                     CustomAccessibilityAction("Settings") { showTuning = true; true },
                 )
             }
@@ -1422,7 +1423,6 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                         val u = SLOT_UNIFORMS[n]
                         val ready = if (i >= 0) sh.frontOrNull(i) else null
                         val line = ready ?: FrontLine.EMPTY
-                    CustomAccessibilityAction("Queue") { showQueue = true; true },
                         val d = if (i >= 0) sh.distance(at, i) else 9f
                         val f = if (ready != null) sh.frontness(d) else 0f
                         val k = sh.scale(d) * zoom
@@ -1636,6 +1636,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                 player, track, uiFont, clock = { time }, faded = !dockAwake,
                 onExpand = { showControls = true },
                 onSettings = { showTuning = true },
+                onQueue = { showQueue = true },
                 onSkip = ::skip,
                 onInteract = ::markTouch,
             )
@@ -1663,6 +1664,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                 onAllLyrics = scene?.takeIf { it.key == track.key && !it.script.loop && it.script.lines.size > 1 }
                     ?.let { { showControls = false; showAllLyrics = true } },
                 onWrongLyrics = { showControls = false; showPicker = true },
+                onQueue = { showControls = false; showQueue = true },
                 onSeek = { seekWithUndo(it, "Moved to ${clockText(it)}") },
                 onSkip = ::skip,
             ) { controlsTouched++ }
@@ -1671,7 +1673,6 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         // Holding a line: star, share, copy, play from here.
         AnimatedVisibility(held != null && !overlay, enter = fadeIn(tween(160)), exit = fadeOut(tween(140))) {
             val h = remember { mutableStateOf<Held?>(null) }
-                onQueue = { showQueue = true },
             held?.let { h.value = it }  // keep showing it while it fades out
             val m = h.value ?: return@AnimatedVisibility
             Box(Modifier.fillMaxSize()) {
@@ -1699,7 +1700,6 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
             }
         }
 
-                onQueue = { showControls = false; showQueue = true },
         // Tap-to-sync editor.
         syncJob?.let { job ->
             SyncEditor(
@@ -1724,6 +1724,14 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
             onPlayFrom = pageScene.script.times?.let { { i: Int -> showAllLyrics = false; playFrom(pageScene, i) } },
             onWrong = { showAllLyrics = false; showPicker = true },
         ) { showAllLyrics = false }
+        // The queue: a sheet from the bottom.
+        AnimatedVisibility(
+            showQueue && !bare,
+            enter = fadeIn(tween(160)) + slideInVertically(tween(280)) { it / 3 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(220)) { it / 3 },
+        ) {
+            QueueSheet(player, uiFont, onPlay = ::playFromQueue) { showQueue = false }
+        }
         if (showPicker && track != null) {
             val picked = remember(track.key, lyricsVersion) { LrcLib.hasChoice(track, context.filesDir) }
             LyricsPicker(track, uiFont, picked, onPick = ::pickLyrics, onAutomatic = ::automaticLyrics) { showPicker = false }
@@ -1759,14 +1767,6 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                     skyLabel = sky?.label,
                 )
                 if (settings.showReadout) DebugOverlay(
-        // The queue: a sheet from the bottom.
-        AnimatedVisibility(
-            showQueue && !bare,
-            enter = fadeIn(tween(160)) + slideInVertically(tween(280)) { it / 3 },
-            exit = fadeOut(tween(160)) + slideOutVertically(tween(220)) { it / 3 },
-        ) {
-            QueueSheet(player, uiFont, onPlay = ::playFromQueue) { showQueue = false }
-        }
                     lines = {
                         listOf(
                             "$fps fps (aim $restFps, $motionFps moving) · ${screen.width}×${screen.height}" +
