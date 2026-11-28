@@ -9,11 +9,17 @@ Play a song in Spotify, open Halation: the cover sits behind frosted, rain-cover
 Only lyrics written in English letters are shown (English, or e.g. Urdu written in English); songs with lyrics only in other scripts show none, unless you turn on the experimental *Romanise* setting.
 
 Controls:
-- **The dock** (bottom, fades back when untouched): settings, the song's progress, play/pause. Tap the progress line for the full controls.
-- **Tap** the screen: full controls: drag through the song, skip, the music app's own buttons (like, shuffle, repeat... whatever it offers), up next, *Star line*, *Share line* (the current lyric as an image), a sleep timer, *Sync lyrics* and the *Journal*.
-- **Swipe up/down**: browse the lyrics; while browsing, tap a line to jump the song to it. It drifts back to the current line after a few seconds.
+- **The dock** (bottom, fades back when untouched): settings, the song (title and progress), play/pause, next. Tap the song for the full controls; swipe it sideways to skip (left = next, right = previous).
+- **Full controls**: drag the progress dot through the song (it moves when you let go, and shows the line you'd land on; slide back to where you started to cancel), skip, the music app's own buttons (like, shuffle, repeat... whatever it offers), up next, *Star line* and *Share line* (the current lyric as an image). Under **⋯**: lyric timing (earlier/later), sleep timer, *Sync lyrics*, *Journal*, *Settings*.
+- **Hold a line**: a ring fills; let go of it full for *Star*, *Share*, *Copy* or *Play from here*.
+- **Swipe up/down**: browse the lyrics. Tap a line once to bring it to the middle, again to play from it. They drift back to the current line after a few seconds.
 - **Swipe sideways**: wipe the frost off the glass with your finger; it fogs back over.
-- **Long-press** (or the dock's sliders button): looks (Rain, Drizzle, Storm, Misted, Snowfall, Clear), this song's lyric timing, text size, and under *More*: background style (Poster, Flow, Full cover), weather, frost, bulge, film grain, font weight, frame rate and quality, plus a readout (FPS, temperature, cover size, the music app's buttons).
+- **Pinch**: make the lyrics bigger or smaller.
+- **Tap** the glass: just wakes the dock (nothing opens by accident). Optional, off by default: double-tap the left or right side to skip 10 s.
+- **Undo**: skips, seeks, jumps and removals show *Undo* at the top for a few seconds.
+- **Settings** (the dock's sliders button): a sheet with Look (looks, background style, sharper covers, text size, font weight), Weather (weather, amount, frost, bulge, grain, halation), Lyrics (timing, romanise, double-tap) and App (frame rate, quality, screen on, a health readout).
+
+Songs with no lyrics show their title and artist under the cover, which comes into focus as the glass clears, with a note (and *Try again*, *Show in English letters* or *Time them* when that would help). A new song changes over in one move: the cover, its colours and the lyrics together, while the frost briefly thickens.
 
 Readability: each line checks how bright and busy the background right behind it is, turns dark on bright spots, and fogs the glass behind it a little over busy ones.
 
@@ -66,9 +72,13 @@ To sign locally instead, put `storeFile`, `storePassword`, `keyAlias`, `keyPassw
 
 ## Files
 - app/src/main/res/raw/rain.agsl                    the glass shader (rain adapted from "Heartfelt" by BigWings, CC BY-NC-SA 3.0)
-- app/src/main/java/dev/halation/MainActivity.kt   screen: layers, animation, gestures, frame pacing
+- app/src/main/java/dev/halation/MainActivity.kt   screen: layers, song changes, actions, frame pacing
+- app/src/main/java/dev/halation/Scene.kt          what the glass shows per song, and how two blend during a change
+- app/src/main/java/dev/halation/GlassGestures.kt  telling taps, holds, drags and pinches apart
 - app/src/main/java/dev/halation/Controls.kt       the dock and the full controls
-- app/src/main/java/dev/halation/SettingsPanel.kt  the settings panel
+- app/src/main/java/dev/halation/Overlays.kt       undo, status pill, line menu, hold ring
+- app/src/main/java/dev/halation/Icons.kt          the app's drawn icons
+- app/src/main/java/dev/halation/SettingsPanel.kt  the settings sheet
 - app/src/main/java/dev/halation/Settings.kt       saved settings (and per-song timing)
 - app/src/main/java/dev/halation/Ui.kt             small shared pieces (chips, access card, readout)
 - app/src/main/java/dev/halation/Backdrop.kt       what's behind the glass (poster / flow / full cover) and readability measuring
