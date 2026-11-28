@@ -242,7 +242,8 @@ private val TOUR = listOf(
     "Welcome to the glass" to "Lyrics appear as the song plays. Tap the song at the bottom for the controls, timing and sleep timer.",
     "Hold a line" to "Star it, share it, copy it, or play the song from there.",
     "Touch the glass" to "Swipe sideways to wipe the frost away. Swipe up or down to look through the lyrics.",
-    "A few more" to "Pinch to change the text size. Swipe the song at the bottom sideways to skip. The sliders button has the looks.",
+    "Your queue" to "Swipe the song at the bottom up (or tap the list button beside it) to see what's coming and jump to any song. Swipe it sideways to skip.",
+    "A few more" to "Pinch to change the text size. The sliders button has the looks.",
 )
 
 /** The first-run tour: a few cards, one at a time. */

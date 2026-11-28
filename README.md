@@ -18,6 +18,7 @@ Controls:
 - **Tap** the glass: just wakes the dock (nothing opens by accident). Optional, off by default: double-tap the left or right side to skip 10 s.
 - **Undo**: skips, seeks, jumps and removals show *Undo* at the top for a few seconds.
 - **Settings** (the dock's sliders button): a sheet with Look (looks, background, sharper covers, colour of the hour, lyric font, centred or left-aligned, text size, font weight), Weather (match each cover, live weather, rain follows the music, weather, amount, frost, bulge, grain, halation), Lyrics (timing, romanise, double-tap) and App (smoothness, battery saver, small window when leaving, quality, screen on, a health readout).
+- **Queue**: swipe the song in the dock up, tap the list button beside it, or tap *Up next* in the full controls. Tap any song to play it (the sheet stays open, and *Undo* goes back). Works when the music app shares its queue with other apps.
 - **App shortcuts**: long-press the icon for *All lyrics*, *Journal* or *Look*.
 - **Screen readers**: the glass reads out the line being sung and offers the gestures as actions (controls, play/pause, next, previous, all lyrics, settings). With *Remove animations* on in Android's settings, the tilt parallax is off.
 

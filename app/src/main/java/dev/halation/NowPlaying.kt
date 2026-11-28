@@ -83,6 +83,13 @@ class NowPlaying(private val context: Context) {
     var nextTitle by mutableStateOf<String?>(null); private set
     var nextArtist by mutableStateOf<String?>(null); private set
     var queueSize by mutableStateOf(0); private set
+    /** One song in the queue (as the music app shares it). */
+    class QueueEntry(val id: Long, val title: String, val artist: String, val icon: android.graphics.Bitmap?, val iconUri: android.net.Uri?)
+    /** The whole queue, earlier songs included, and which one is playing (its id, or -1). */
+    var queue by mutableStateOf<List<QueueEntry>>(emptyList()); private set
+    var activeQueueId by mutableStateOf(-1L); private set
+    /** The queue's name, when the app gives one (a playlist, an album, "Liked Songs"). */
+    var queueTitle by mutableStateOf<String?>(null); private set
     /** Which app we're following, e.g. com.spotify.music. */
     var source by mutableStateOf<String?>(null); private set
 
@@ -153,6 +160,18 @@ class NowPlaying(private val context: Context) {
         val q = c?.queue.orEmpty()
         queueSize = q.size
         val active = c?.playbackState?.activeQueueItemId ?: -1
+        activeQueueId = active
+        queueTitle = c?.queueTitle?.toString()?.takeIf(String::isNotBlank)
+        // Only rebuilt when the songs change (this runs on every play, pause and seek).
+        if (q.size != queue.size || q.indices.any { q[it].queueId != queue[it].id }) {
+            queue = q.map {
+                val d = it.description
+                QueueEntry(
+                    it.queueId, d.title?.toString().orEmpty(), d.subtitle?.toString().orEmpty(),
+                    d.iconBitmap, d.iconUri,
+                )
+            }
+        }
         val at = q.indexOfFirst { it.queueId == active }
         val next = q.getOrNull(at + 1)?.takeIf { at >= 0 }?.description
         nextTitle = next?.title?.toString()?.takeIf(String::isNotBlank)
@@ -229,6 +248,8 @@ class NowPlaying(private val context: Context) {
         anchorTime = SystemClock.elapsedRealtime()
     }
 
+    /** Play a song from the queue. */
+    fun playQueueItem(id: Long) = controller?.transportControls?.skipToQueueItem(id)
     fun next() = controller?.transportControls?.skipToNext()
     fun previous() = controller?.transportControls?.skipToPrevious()
 

@@ -20,7 +20,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** The app's own small icons, drawn (no icon font or image files). */
-enum class Icon { Star, StarFilled, Share, More, Copy, PlayFrom, Moon, Book, Sliders, Sync, Undo, Lines, Search }
+enum class Icon { Star, StarFilled, Share, More, Copy, PlayFrom, Moon, Book, Sliders, Sync, Undo, Lines, Search, Queue }
 
 @Composable
 fun IconView(icon: Icon, color: Color = Color.White, size: Dp = 22.dp) {
@@ -114,6 +114,15 @@ fun DrawScope.drawIcon(icon: Icon, color: Color) {
             for (k in ys.indices) {
                 val half = w * ws[k] / 2f
                 drawLine(color, Offset(w / 2f - half, h * ys[k]), Offset(w / 2f + half, h * ys[k]), strokeWidth = line.width, cap = StrokeCap.Round)
+            }
+        }
+        Icon.Queue -> {
+            // A playing triangle beside the first line, more lines below it.
+            drawPath(Path().apply {
+                moveTo(w * 0.1f, h * 0.17f); lineTo(w * 0.32f, h * 0.29f); lineTo(w * 0.1f, h * 0.41f); close()
+            }, color)
+            for ((y, x0) in listOf(0.29f to 0.44f, 0.55f to 0.12f, 0.78f to 0.12f)) {
+                drawLine(color, Offset(w * x0, h * y), Offset(w * 0.9f, h * y), strokeWidth = line.width, cap = StrokeCap.Round)
             }
         }
         Icon.Search -> {

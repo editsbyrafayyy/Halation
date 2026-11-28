@@ -17,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -99,11 +100,14 @@ fun Dock(
     faded: Boolean,
     onExpand: () -> Unit,
     onSettings: () -> Unit,
+    /** Open the queue (also: swipe the song up). */
+    onQueue: () -> Unit,
     onSkip: (next: Boolean) -> Unit,
     onInteract: () -> Unit,
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
+    val openQueue by rememberUpdatedState(onQueue)
     // The gesture handlers outlive a recomposition: always call the newest callbacks.
     val expand by rememberUpdatedState(onExpand)
     val skip by rememberUpdatedState(onSkip)
@@ -146,7 +150,21 @@ fun Dock(
                     customActions = listOf(
                         CustomAccessibilityAction("Next song") { skip(true); true },
                         CustomAccessibilityAction("Previous song") { skip(false); true },
+                        CustomAccessibilityAction("Queue") { openQueue(); true },
                     )
+                }
+                // Swipe the song up: the queue.
+                .pointerInput(Unit) {
+                    var dy = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { dy = 0f },
+                        onDragEnd = {
+                            if (dy < -threshold * 0.5f) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                interact(); openQueue()
+                            }
+                        },
+                    ) { c, d -> c.consume(); dy += d }
                 }
                 .pointerInput(track.key) {
                     detectHorizontalDragGestures(
@@ -211,6 +229,16 @@ fun Dock(
         }
         Spacer(Modifier.width(8.dp))
         TransportButton(Glyph.Next, 44.dp, filled = false) { onInteract(); onSkip(true) }
+        // The queue, right under the thumb (only when the music app shares one).
+        if (player.queueSize > 1) {
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier.size(44.dp).clip(CircleShape)
+                    .clickable(onClickLabel = "Queue", role = Role.Button) { onInteract(); onQueue() }
+                    .semantics { contentDescription = "Queue" },
+                contentAlignment = Alignment.Center,
+            ) { IconView(Icon.Queue, size = 20.dp) }
+        }
     }
 }
 
@@ -281,6 +309,7 @@ fun ControlsPanel(
     onAllLyrics: (() -> Unit)?,
     /** Pick another version of the lyrics, or search. */
     onWrongLyrics: () -> Unit,
+    onQueue: () -> Unit,
     onSeek: (Long) -> Unit,
     onSkip: (next: Boolean) -> Unit,
     onInteract: () -> Unit,
@@ -334,9 +363,14 @@ fun ControlsPanel(
                     "“$preview”", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, fontStyle = FontStyle.Italic,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
+                // Tap it for the whole queue.
                 scrub == null && player.upNext != null -> Text(
-                    "Up next · ${player.upNext}", color = Color.White.copy(alpha = 0.45f), fontSize = 11.sp,
+                    "Up next · ${player.upNext}  ›", color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClickLabel = "Show the queue") { onInteract(); onQueue() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
         }
@@ -400,6 +434,7 @@ fun ControlsPanel(
             for (a in player.customActions) {
                 ActionButton(player, a) { onInteract(); player.sendCustomAction(a) }
             }
+            IconAction(Icon.Queue, "Queue") { onInteract(); onQueue() }
             if (onStar != null) IconAction(if (starred) Icon.StarFilled else Icon.Star, if (starred) "Starred" else "Star line", on = starred) {
                 onInteract(); onStar()
             }
