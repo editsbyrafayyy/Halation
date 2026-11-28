@@ -42,6 +42,14 @@ object ArtFetcher {
         }
         // Only bother if we can beat what we have.
         val have = small?.let { maxOf(it.width, it.height) } ?: 0
+        // Fetched ahead while the last song played (it was next in the queue)?
+        ahead.remove(aheadKey(track.title, track.artist))?.let { a ->
+            if (maxOf(a.bitmap.width, a.bitmap.height) > have && (small == null || sameArtwork(small, a.bitmap))) {
+                runCatching { file.outputStream().use { a.bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) } }
+                trim(dir)
+                return@withContext Cover(a.bitmap, a.source + ", ahead")
+            }
+        }
         val candidates = sequence {
             track.artUri?.takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let { yield("app" to it) }
             itunes(track)?.let { yield("Apple" to it) }
@@ -137,6 +145,64 @@ object ArtFetcher {
         } finally {
             conn.disconnect()
         }
+    }
+
+    // ---- Fetching ahead: the next song's sharper cover, so it changes over in one go ----
+
+    private class Ahead(val bitmap: Bitmap, val source: String, val at: Long)
+    private val ahead = java.util.concurrent.ConcurrentHashMap<String, Ahead>()
+    private fun aheadKey(title: String, artist: String) =
+        LrcLib.cleanTitle(title).lowercase() + "|" + artist.substringBefore(",").trim().lowercase()
+
+    /**
+     * Finds the next song's full-size cover from its title and artist (all a
+     * queue tells us). It's checked against the music app's own copy when the
+     * song starts, like any other. At most two are kept, for ten minutes.
+     */
+    suspend fun prefetch(title: String, artist: String) = withContext(Dispatchers.IO) {
+        val key = aheadKey(title, artist)
+        val now = System.currentTimeMillis()
+        ahead.entries.removeAll { now - it.value.at > 10 * 60_000 }
+        if (ahead.containsKey(key)) return@withContext
+        val t = Track(title, artist, "", 0, null)
+        val candidates = sequence {
+            itunes(t)?.let { yield("Apple" to it) }
+            deezer(t)?.let { yield("Deezer" to it) }
+        }
+        for ((source, url) in candidates) {
+            val bmp = runCatching { download(url)?.let(::decode) }.getOrNull() ?: continue
+            ahead[key] = Ahead(bmp, source, now)
+            while (ahead.size > 2) ahead.entries.minByOrNull { it.value.at }?.let { ahead.remove(it.key) }
+            return@withContext
+        }
+    }
+
+    /**
+     * A photo of the artist (Deezer's, 1000 px), for the "Artist photo"
+     * background. Only the artist's name is sent; kept on disk per artist.
+     * Null if there's no good match or no real photo (Deezer's grey
+     * stand-in doesn't count).
+     */
+    suspend fun artistPhoto(artist: String, cacheDir: File): Bitmap? = withContext(Dispatchers.IO) {
+        val name = artist.substringBefore(",").substringBefore(" feat").substringBefore(" & ").trim()
+        if (name.isEmpty()) return@withContext null
+        val dir = File(cacheDir, "artist").apply { mkdirs() }
+        val file = File(dir, hash(name.lowercase()) + ".jpg")
+        if (file.exists()) decode(file.readBytes())?.let { return@withContext it }
+        val url = runCatching {
+            val body = get("https://api.deezer.com/search/artist?q=${enc(name)}&limit=5") ?: return@runCatching null
+            val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
+            fun norm(s: String) = s.lowercase().filter(Char::isLetterOrDigit)
+            (0 until data.length()).map(data::getJSONObject)
+                .firstOrNull { norm(it.optString("name")) == norm(name) }
+                ?.optString("picture_xl")
+                // No photo: Deezer's stand-in has an empty image id ("/artist//").
+                ?.takeIf { it.isNotBlank() && !it.contains("/artist//") }
+        }.getOrNull() ?: return@withContext null
+        val bmp = runCatching { download(url)?.let(::decode) }.getOrNull() ?: return@withContext null
+        runCatching { file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) } }
+        dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(60)?.forEach { it.delete() }
+        bmp
     }
 
     /** A cover saved earlier for this song key, if any (e.g. for sharing a starred line). */

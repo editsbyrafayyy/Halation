@@ -3,6 +3,8 @@
 
     <!-- Fetching synced lyrics (LRCLIB) and full-size covers (Apple / Deezer). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only for "Live weather" (off unless turned on): rough, city-level location. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- To show the music app's own buttons (like, shuffle...) with its icons,
          Android 11+ needs us to say which apps we look at: music players. -->
