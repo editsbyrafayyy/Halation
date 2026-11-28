@@ -61,6 +61,12 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
@@ -120,7 +126,9 @@ fun Dock(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(48.dp).clip(CircleShape).clickable { onInteract(); onSettings() },
+            Modifier.size(48.dp).clip(CircleShape)
+                .clickable(onClickLabel = "Settings", role = Role.Button) { onInteract(); onSettings() }
+                .semantics { contentDescription = "Settings" },
             contentAlignment = Alignment.Center,
         ) {
             IconView(Icon.Sliders, size = 20.dp)
@@ -132,6 +140,14 @@ fun Dock(
                 .height(48.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .pointerInput(Unit) { detectTapGestures { interact(); expand() } }
+                // Screen readers: the title says what's playing; actions do what the gestures do.
+                .semantics(mergeDescendants = true) {
+                    onClick(label = "Show controls") { interact(); expand(); true }
+                    customActions = listOf(
+                        CustomAccessibilityAction("Next song") { skip(true); true },
+                        CustomAccessibilityAction("Previous song") { skip(false); true },
+                    )
+                }
                 .pointerInput(track.key) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
@@ -495,7 +511,8 @@ private fun IconChip(icon: Icon, label: String, on: Boolean, onClick: () -> Unit
     }
 }
 
-enum class Glyph { Previous, Play, Pause, Next }
+/** `label`: what a screen reader says for the button. */
+enum class Glyph(val label: String) { Previous("Previous song"), Play("Play"), Pause("Pause"), Next("Next song") }
 
 /**
  * Round transport button. Reacts the instant it's touched (shrinks + a light
@@ -513,10 +530,11 @@ fun TransportButton(glyph: Glyph, diameter: Dp, filled: Boolean, onClick: () -> 
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
             .background(if (filled) Color.White else Color.White.copy(alpha = 0.16f))
-            .clickable(interactionSource = interaction, indication = null) {
+            .clickable(interactionSource = interaction, indication = null, onClickLabel = glyph.label, role = Role.Button) {
                 view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                 onClick()
-            },
+            }
+            .semantics { contentDescription = glyph.label },
         contentAlignment = Alignment.Center,
     ) {
         val ink = if (filled) Night else Color.White

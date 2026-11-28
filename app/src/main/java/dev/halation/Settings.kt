@@ -69,12 +69,16 @@ class AppSettings(context: Context) {
     var paceIndex by int("pace", if (prefs.getBoolean("smooth", false)) Pace.Smooth.ordinal else Pace.Balanced.ordinal)
     var fontIndex by int("font", LyricFont.Unbounded.ordinal)
     var leftAlign by bool("leftAlign", false)
+    /** Shrink into a small floating window when you leave the app while music plays. */
+    var pipOnLeave by bool("pipOnLeave", false)
     /** A gentle colour shift with the time of day (cooler at night, warmer at dusk). */
     var dayTone by bool("dayTone", true)
     /** Pick the weather to suit each cover. */
     var autoLook by bool("autoLook", false)
     /** The weather outside (rough location, Open-Meteo). */
     var liveWeather by bool("liveWeather", false)
+    /** The rain picks up with the music's loudness. */
+    var musicRain by bool("musicRain", false)
     /** Use the lightest settings while the phone's battery saver is on. */
     var followSaver by bool("followSaver", true)
     var keepAwake by bool("keepAwake", true)

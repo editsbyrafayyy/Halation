@@ -202,6 +202,9 @@ private fun WeatherTab(settings: AppSettings, skyLabel: String?) {
     val ask = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted -> settings.liveWeather = granted }
+    val askAudio = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted -> settings.musicRain = granted }
     ChipRow {
         Chip("Match each cover", settings.autoLook) { settings.autoLook = !settings.autoLook }
         Chip("Live weather", settings.liveWeather) {
@@ -219,6 +222,19 @@ private fun WeatherTab(settings: AppSettings, skyLabel: String?) {
             settings.autoLook -> "Each cover brings its own weather. The choices below are used when it's off."
             else -> "Live weather follows the sky outside: uses your rough location, rounded to about 10 km, sent to Open-Meteo."
         }
+    )
+    ChipRow {
+        Chip("Rain follows the music", settings.musicRain) {
+            when {
+                settings.musicRain -> settings.musicRain = false
+                MusicPulse.hasPermission(context) -> settings.musicRain = true
+                else -> askAudio.launch(android.Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+    Hint(
+        "Heavier when the music's loud, a gust on a big beat. Reads only how loud the phone's sound is " +
+            "(not the microphone); Android calls that audio recording. Nothing is kept or sent.",
     )
     ChipRow {
         for (w in Weather.entries) Chip(w.label, settings.weather == w) { settings.weather = w }
@@ -284,6 +300,8 @@ private fun AppTab(settings: AppSettings, songKey: String?, testCover: Int, onTe
         Chip("Follow battery saver", settings.followSaver) { settings.followSaver = !settings.followSaver }
         Chip("Keep screen on", settings.keepAwake) { settings.keepAwake = !settings.keepAwake }
     }
+    ChipRow { Chip("Small window when leaving", settings.pipOnLeave) { settings.pipOnLeave = !settings.pipOnLeave } }
+    Hint("Going home while music plays: the lyrics keep going in a small floating window (picture-in-picture).")
     Label("Quality")
     ChipRow { for (q in Quality.entries) Chip(q.label, settings.quality == q) { settings.quality = q } }
     Hint("Auto lowers detail as soon as the phone starts to warm, and restores it once it cools.")

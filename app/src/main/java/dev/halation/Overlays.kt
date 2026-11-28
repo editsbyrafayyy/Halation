@@ -20,6 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -229,5 +235,50 @@ fun UpNextCard(title: String, artist: String?, font: FontFamily) {
             color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp, fontFamily = font,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+private val TOUR = listOf(
+    "Welcome to the glass" to "Lyrics appear as the song plays. Tap the song at the bottom for the controls, timing and sleep timer.",
+    "Hold a line" to "Star it, share it, copy it, or play the song from there.",
+    "Touch the glass" to "Swipe sideways to wipe the frost away. Swipe up or down to look through the lyrics.",
+    "A few more" to "Pinch to change the text size. Swipe the song at the bottom sideways to skip. The sliders button has the looks.",
+)
+
+/** The first-run tour: a few cards, one at a time. */
+@Composable
+fun Tour(font: FontFamily, onDone: () -> Unit) {
+    var step by remember { mutableIntStateOf(0) }
+    val (title, body) = TOUR[step]
+    Column(
+        Modifier
+            .widthIn(max = 380.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color.Black.copy(alpha = 0.66f))
+            .pointerInput(Unit) { detectTapGestures { } }
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+    ) {
+        Text(title, color = Color.White, fontSize = 15.sp, fontFamily = font, modifier = Modifier.semantics { heading() })
+        Spacer(Modifier.height(6.dp))
+        Text(body, color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp, lineHeight = 18.sp)
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // Which card this is.
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {
+                contentDescription = "Tip ${step + 1} of ${TOUR.size}"
+            }) {
+                for (k in TOUR.indices) Box(
+                    Modifier.size(6.dp).clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = if (k == step) 0.9f else 0.3f))
+                )
+            }
+            if (step < TOUR.lastIndex) {
+                Chip("Skip", false, onDone)
+                Spacer(Modifier.width(8.dp))
+                Chip("Next", true) { step++ }
+            } else {
+                Chip("Got it", true, onDone)
+            }
+        }
     }
 }
