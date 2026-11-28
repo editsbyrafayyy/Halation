@@ -9,8 +9,13 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.text.LineBreaker
 import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.MetricAffectingSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.ReplacementSpan
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.floor
@@ -104,12 +109,12 @@ private fun decal(src: Bitmap, target: Bitmap) =
  * thread, then keepOnly().
  */
 class LyricSheet(
-    private val texts: List<String>,
+    private val texts: List<CharSequence>,
     private val width: Int,
     height: Int,
     private val typeface: Typeface,
     private val weight: Int,
-    private val loop: Boolean,
+    val loop: Boolean,
 ) {
     private val textWidth = (width * 0.84f).toInt()
     private val gap = width * 0.05f
@@ -139,7 +144,7 @@ class LyricSheet(
         color = 0xFFFFFFFF.toInt()
     }
 
-    private fun layout(text: String, paint: TextPaint) =
+    private fun layout(text: CharSequence, paint: TextPaint) =
         StaticLayout.Builder.obtain(text, 0, text.length, paint, textWidth)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             // Balanced: lines of similar length, no single word left alone.
@@ -189,7 +194,11 @@ class LyricSheet(
      */
     private fun renderBehind(layout: StaticLayout): Bitmap =
         Bitmap.createBitmap(layout.width, layout.height.coerceAtLeast(1), Bitmap.Config.ALPHA_8)
-            .also { layout.draw(Canvas(it)) }
+            .also {
+                layout.draw(Canvas(it))
+                // Smaller pre-shrunk copies, so the text doesn't shimmer as it scales down.
+                it.setHasMipMap(true)
+            }
 
     // ---- Motion ----
 
@@ -207,10 +216,25 @@ class LyricSheet(
         if (loop) wrapIndex(pos.roundToInt()) else pos.roundToInt().coerceIn(0, size - 1)
 
     /**
-     * 1 = fully on the glass, 0 = fully behind it. The old line sinks before the
-     * new one rises: a short beat with everything in the frost, like a focus pull.
+     * 1 = fully on the glass, 0 = fully behind it. Between two lines the old
+     * one's share falls as the new one's rises (they always add up to 1), so
+     * one line's dome and glow hand over to the next without a gap.
      */
-    fun frontness(d: Float) = smoothstep(0.5f, 0.1f, abs(d))
+    fun frontness(d: Float) = smoothstep(0.85f, 0.15f, abs(d))
+
+    /**
+     * The two lines that can be on the glass at `pos`: the one at or just before
+     * it, and the next (-1 if there is none).
+     */
+    fun glassLines(pos: Float, out: IntArray) {
+        val a = floor(pos).toInt()
+        if (loop) {
+            out[0] = wrapIndex(a); out[1] = wrapIndex(a + 1)
+        } else {
+            out[0] = a.coerceIn(0, size - 1)
+            out[1] = if (a + 1 in 0 until size && a + 1 != out[0]) a + 1 else -1
+        }
+    }
 
     /** 0 = next to the focus, 1 = far away. */
     private fun depth(d: Float) = ((abs(d) - 1f) / 2.5f).coerceIn(0f, 1f)
@@ -271,8 +295,28 @@ class LyricSheet(
     /** Current (sprung) centre of line `i`. */
     fun centerY(i: Int) = if (ys[i].isNaN()) focusY else ys[i]
 
-    /** Draws every line that is behind the glass: further away = smaller, dimmer. */
-    fun drawBehind(canvas: Canvas, pos: Float) {
+    /**
+     * The line drawn at screen height `y`, or -1 if none (or it's too faint to
+     * count as visible).
+     */
+    fun lineAt(pos: Float, y: Float): Int {
+        var best = -1
+        var bestDist = Float.MAX_VALUE
+        for (i in 0 until size) {
+            val d = distance(pos, i)
+            if (abs(d) > 3f) continue
+            val reach = layouts[i].height * scale(d) / 2f + gap / 2f
+            val dist = abs(centerY(i) - y)
+            if (dist <= reach && dist < bestDist) { best = i; bestDist = dist }
+        }
+        return best
+    }
+
+    /**
+     * Draws every line that is behind the glass: further away = smaller, dimmer.
+     * `ink` is their colour (white, or dark on a bright cover).
+     */
+    fun drawBehind(canvas: Canvas, pos: Float, ink: Int) {
         for (i in 0 until size) {
             val d = distance(pos, i)
             val alpha = lerp(0.85f, 0.15f, depth(d)) *
@@ -287,9 +331,11 @@ class LyricSheet(
             canvas.translate(-layout.width / 2f, -layout.height / 2f)
             val img = behinds[i]
             if (img != null) {
+                maskPaint.color = ink
                 maskPaint.alpha = (alpha * 255).roundToInt()
                 canvas.drawBitmap(img, 0f, 0f, maskPaint)
             } else {  // not rendered yet: draw the text directly this once
+                layout.paint.color = ink
                 layout.paint.alpha = (alpha * 255).roundToInt()
                 layout.draw(canvas)
             }
@@ -345,4 +391,136 @@ fun sungChars(words: List<Word>, endMs: Long?, lineLength: Int, ms: Long): Float
     if (k == words.size - 1 && ms >= wordEnd) return lineLength.toFloat()
     val f = ((ms - w.ms).toFloat() / (wordEnd - w.ms).coerceAtLeast(1)).coerceIn(0f, 1f)
     return w.start + f * (w.end - w.start)
+}
+
+/** What the "waiting" line looks like: three dots that fill up as the next line nears. */
+const val GAP_DOTS = "• • •"
+
+/**
+ * Timed lines ready to show, including the intro card and gap dots.
+ * `hasIntro`: line 0 is the song title, to be shown as a title card.
+ */
+class Timeline(
+    val lines: List<String>,
+    val times: List<Long>,
+    val words: List<List<Word>>,
+    val ends: List<Long?>,
+    val hasIntro: Boolean = false,
+)
+
+/**
+ * Turns synced lyrics into what's shown on screen:
+ *  - the song title as an intro card while the first line is a while off,
+ *  - three dots filling up during long instrumental gaps, so the last sung
+ *    line doesn't just hang there,
+ *  - word timing for every line (exact where LRCLIB has it, else estimated).
+ */
+fun buildTimeline(title: String, l: SyncedLyrics): Timeline {
+    val lines = ArrayList<String>()
+    val times = ArrayList<Long>()
+    val words = ArrayList<List<Word>>()
+    val ends = ArrayList<Long?>()
+    fun add(text: String, at: Long, w: List<Word>, end: Long?) {
+        lines += text; times += at; words += w; ends += end
+    }
+    fun dots(from: Long, to: Long) {
+        val span = to - from
+        add(GAP_DOTS, from, List(3) { Word(it * 2, it * 2 + 1, from + span * it / 3) }, to)
+    }
+
+    val first = l.times.firstOrNull() ?: return Timeline(lines, times, words, ends)
+    val intro = first >= INTRO_MIN_MS
+    if (intro) {
+        add(title.ifBlank { "♪" }, 0, emptyList(), null)
+        if (first >= INTRO_MIN_MS + GAP_MIN_MS) dots(first - GAP_MIN_MS, first)
+    }
+    for (i in l.lines.indices) {
+        val start = l.times[i]
+        val next = l.times.getOrNull(i + 1)
+        add(l.lines[i], start, l.words[i] ?: estimateWords(l.lines[i], start, next), l.ends[i])
+        if (next != null) {
+            // When the line ends: known, or a generous guess (singers hold notes).
+            val end = l.ends[i] ?: (start + l.lines[i].length * 150L + 1500)
+            if (next - end >= GAP_MIN_MS) dots(end + 1000, next)
+        }
+    }
+    return Timeline(lines, times, words, ends, intro)
+}
+
+private const val INTRO_MIN_MS = 2500L  // first line later than this: show the title first
+private const val GAP_MIN_MS = 5000L    // silence at least this long: show the dots
+
+/**
+ * The title card shown when a song starts, like an opening credit:
+ *
+ *        Song Title          (large)
+ *          ─────             (a short hairline)
+ *       A R T I S T          (small, widely spaced capitals)
+ *          Album             (smaller, dimmer)
+ *
+ * Laid out and rendered like any other lyric line, so it sits on the glass with
+ * the same dome and glow. Sizes are relative to the lyric size.
+ */
+fun titleCard(title: String, artist: String, album: String): CharSequence {
+    val sb = SpannableStringBuilder()
+    fun add(text: String, vararg spans: Any) {
+        val start = sb.length
+        sb.append(text)
+        for (span in spans) sb.setSpan(span, start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    add(title.ifBlank { "♪" }, RelativeSizeSpan(0.86f))
+    add("\n")
+    add("—", Hairline())
+    if (artist.isNotBlank()) {
+        add("\n")
+        add(artist.uppercase(), Caption(size = 0.27f, spacing = 0.34f, weight = 500, alpha = 0.9f))
+    }
+    if (album.isNotBlank() && !album.equals(title, ignoreCase = true)) {
+        add("\n")
+        add(album, Caption(size = 0.21f, spacing = 0.08f, weight = 400, alpha = 0.55f))
+    }
+    return sb
+}
+
+/** Small text in its own size, spacing, weight and opacity (Unbounded is variable). */
+private class Caption(
+    private val size: Float,
+    private val spacing: Float,
+    private val weight: Int,
+    private val alpha: Float,
+) : MetricAffectingSpan() {
+    override fun updateMeasureState(tp: TextPaint) = apply(tp)
+    override fun updateDrawState(tp: TextPaint) {
+        apply(tp)
+        tp.alpha = (tp.alpha * alpha).roundToInt()
+    }
+    private fun apply(tp: TextPaint) {
+        tp.textSize *= size
+        tp.letterSpacing = spacing
+        tp.fontVariationSettings = "'wght' $weight"
+    }
+}
+
+/** A short centred hairline, with a little room above and below. */
+private class Hairline : ReplacementSpan() {
+    override fun getSize(paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
+        if (fm != null) {
+            val h = paint.textSize * 0.30f
+            fm.ascent = -h.roundToInt(); fm.top = fm.ascent
+            fm.descent = (h * 0.5f).roundToInt(); fm.bottom = fm.descent
+        }
+        return (paint.textSize * 1.1f).roundToInt()
+    }
+
+    override fun draw(
+        canvas: Canvas, text: CharSequence?, start: Int, end: Int,
+        x: Float, top: Int, y: Int, bottom: Int, paint: Paint,
+    ) {
+        val thick = (paint.textSize * 0.022f).coerceAtLeast(2f)
+        val old = paint.alpha
+        paint.alpha = (old * 0.7f).roundToInt()
+        val w = paint.textSize * 1.1f
+        canvas.drawRect(x, y - paint.textSize * 0.12f - thick, x + w, y - paint.textSize * 0.12f, paint)
+        paint.alpha = old
+    }
 }

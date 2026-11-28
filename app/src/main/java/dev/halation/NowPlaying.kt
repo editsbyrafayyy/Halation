@@ -155,6 +155,15 @@ class NowPlaying(private val context: Context) {
         if (isPlaying) c.pause() else c.play()
         isPlaying = !isPlaying
     }
+    /** Jumps to `ms`; like playPause, our position updates straight away. */
+    fun seekTo(ms: Long) {
+        val c = controller?.transportControls ?: return
+        val target = ms.coerceAtLeast(0)
+        c.seekTo(target)
+        anchorPos = target
+        anchorTime = SystemClock.elapsedRealtime()
+    }
+
     fun next() = controller?.transportControls?.skipToNext()
     fun previous() = controller?.transportControls?.skipToPrevious()
 

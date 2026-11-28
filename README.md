@@ -2,11 +2,19 @@
 
 # Halation
 
-A cinematic Android companion for Spotify: synced lyrics on rain-streaked glass, living album art, and the playlist tools the official app is missing.
+A cinematic Android companion for Spotify: synced lyrics on rain-streaked (or snowy, or misted) glass, living album art, and the playlist tools the official app is missing.
 
-Play a song in Spotify, open Halation: the cover sits behind frosted, rain-covered glass, and the synced lyrics bulge out of it one line at a time. Colours follow the cover; tilting the phone moves the light. Works with other music apps too; Spotify is preferred when several are active.
+Play a song in Spotify, open Halation: the cover sits behind frosted, rain-covered glass, and the synced lyrics bulge out of it one line at a time, lighting up word by word as they're sung. Colours follow the cover; tilting the phone moves the light. Works with other music apps too; Spotify is preferred when several are active.
 
-Controls: tap for play/pause/skip, long-press for tuning sliders and the FPS/HDR readout. With nothing playing, placeholder lyrics loop as a demo.
+Only lyrics written in English letters are shown (English, or e.g. Urdu written in English); songs with lyrics only in other scripts show none.
+
+Controls:
+- **Tap** the screen: play/pause, skip, and a progress bar you can drag.
+- **Swipe up/down**: browse the lyrics; while browsing, tap a line to jump the song to it. It drifts back to the current line after a few seconds.
+- **Swipe sideways**: wipe the frost off the glass with your finger; it fogs back over.
+- **Long-press**: looks (Rain, Drizzle, Storm, Misted, Snowfall, Clear), lyric timing, and under *More*: weather, frost, bulge, film grain, font weight, plus the FPS/HDR readout.
+
+With nothing playing, placeholder lyrics loop as a demo.
 
 ## Setup
 1. Install the APK and open it.
@@ -34,7 +42,9 @@ Or send the APK to the phone (e.g. LocalSend) and open it.
 - app/src/main/java/dev/halation/MainActivity.kt   screen: layers, animation, gestures, controls
 - app/src/main/java/dev/halation/NowPlaying.kt     follows the playing song via Android media sessions
 - app/src/main/java/dev/halation/LrcLib.kt         fetches and parses synced lyrics
-- app/src/main/java/dev/halation/Lyrics.kt         lyric layout and transition maths
+- app/src/main/java/dev/halation/Lyrics.kt         lyric layout, transitions, word timing, intro/gap lines
+- app/src/main/java/dev/halation/GlassWipe.kt      finger wipes on the glass
+- app/src/main/java/dev/halation/FrostTextures.kt  pre-made noise for the frost
 - app/src/main/java/dev/halation/Grade.kt          colours pulled from the cover
 - app/src/main/java/dev/halation/Tilt.kt           gyroscope (gravity sensor) tilt
 - app/src/main/java/dev/halation/CoverBlur.kt      cheap CPU blur for the lyric glow/shadow masks

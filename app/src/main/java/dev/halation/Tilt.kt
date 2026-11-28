@@ -36,18 +36,19 @@ fun rememberTilt(): State<Offset> {
                 val gy = e.values[1] / SensorManager.GRAVITY_EARTH
                 if (baseX.isNaN()) { baseX = gx; baseY = gy }
                 // Drift the neutral pose toward the current one (a few seconds).
-                baseX += (gx - baseX) * 0.01f
-                baseY += (gy - baseY) * 0.01f
+                baseX += (gx - baseX) * 0.02f
+                baseY += (gy - baseY) * 0.02f
                 val tx = (-(gx - baseX) * 3f).coerceIn(-1f, 1f)
                 val ty = ((gy - baseY) * 3f).coerceIn(-1f, 1f)
                 // Smooth out sensor jitter.
                 val old = tilt.value
-                tilt.value = Offset(old.x + (tx - old.x) * 0.2f, old.y + (ty - old.y) * 0.2f)
+                tilt.value = Offset(old.x + (tx - old.x) * 0.35f, old.y + (ty - old.y) * 0.35f)
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         }
-        gravity?.let { sensors.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        // ~30 updates a second is plenty for a slow parallax, and lighter on the battery.
+        gravity?.let { sensors.registerListener(listener, it, 33_000) }
         onPauseOrDispose { sensors.unregisterListener(listener) }
     }
     return tilt

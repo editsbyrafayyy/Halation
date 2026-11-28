@@ -100,4 +100,26 @@ class LrcLibTest {
         assertEquals(5f, sungChars(w, 3000, 7, 2500), 0.01f) // halfway through "cdef"
         assertEquals(7f, sungChars(w, 3000, 7, 3500), 0f)    // done
     }
+
+    @Test fun timelineAddsIntroAndGapDots() {
+        val l = SyncedLyrics(
+            lines = listOf("first line", "second", "after the break"),
+            times = listOf(12_000L, 15_000L, 40_000L),
+        )
+        val t = buildTimeline("Song", l)
+        assertEquals(
+            listOf("Song", GAP_DOTS, "first line", "second", GAP_DOTS, "after the break"),
+            t.lines,
+        )
+        assertEquals(0L, t.times[0])
+        assertEquals(7_000L, t.times[1])          // dots fill the 5 s before the first line
+        assertEquals(12_000L, t.ends[1])
+        assert(t.times.zipWithNext().all { (a, b) -> a <= b })
+        assertEquals(3, t.words[4].size)          // one "word" per dot
+    }
+
+    @Test fun timelineNoIntroWhenSongStartsSinging() {
+        val l = SyncedLyrics(listOf("a", "b"), listOf(500L, 2_000L))
+        assertEquals(listOf("a", "b"), buildTimeline("Song", l).lines)
+    }
 }
