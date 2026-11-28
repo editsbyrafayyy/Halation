@@ -72,6 +72,28 @@ class FrontLine(
         return row.toFloat() to (x0 + (x1 - x0) * (char - c)) + pad
     }
 
+    /**
+     * The box around characters [start, end) (a word), in bitmap pixels:
+     * centre x, centre y, half width, half height (a little padded).
+     * Words that wrap use their first row.
+     */
+    fun wordBox(start: Int, end: Int, out: FloatArray) {
+        val l = layout
+        if (l == null || l.text.isEmpty()) { out.fill(0f); return }
+        val s = start.coerceIn(0, l.text.length - 1)
+        val row = l.getLineForOffset(s)
+        val rowEnd = l.getLineEnd(row)
+        val e = end.coerceIn(s + 1, rowEnd.coerceAtLeast(s + 1))
+        val x0 = l.getPrimaryHorizontal(s)
+        val x1 = if (e < rowEnd) l.getPrimaryHorizontal(e) else l.getLineRight(row)
+        val top = l.getLineTop(row).toFloat()
+        val bottom = l.getLineBottom(row).toFloat()
+        out[0] = (x0 + x1) / 2f + pad
+        out[1] = (top + bottom) / 2f + pad
+        out[2] = abs(x1 - x0) / 2f + 14f
+        out[3] = (bottom - top) / 2f + 10f
+    }
+
     companion object {
         /** Stand-in while a line's real front is still being rendered. */
         val EMPTY by lazy {
@@ -115,6 +137,8 @@ class LyricSheet(
     private val typeface: Typeface,
     private val weight: Int,
     val loop: Boolean,
+    /** Text size relative to the default (a setting). */
+    private val sizeScale: Float = 1f,
 ) {
     private val textWidth = (width * 0.84f).toInt()
     private val gap = width * 0.05f
@@ -139,7 +163,7 @@ class LyricSheet(
     private fun paint() = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         this.typeface = typeface
         fontVariationSettings = "'wght' $weight"  // Unbounded is variable: 200..900
-        textSize = width * 0.118f
+        textSize = width * 0.118f * sizeScale
         letterSpacing = -0.02f
         color = 0xFFFFFFFF.toInt()
     }
@@ -292,6 +316,9 @@ class LyricSheet(
         return moving
     }
 
+    /** Height of line `i` at full size, in pixels. */
+    fun lineHeight(i: Int) = layouts[i].height
+
     /** Current (sprung) centre of line `i`. */
     fun centerY(i: Int) = if (ys[i].isNaN()) focusY else ys[i]
 
@@ -316,7 +343,7 @@ class LyricSheet(
      * Draws every line that is behind the glass: further away = smaller, dimmer.
      * `ink` is their colour (white, or dark on a bright cover).
      */
-    fun drawBehind(canvas: Canvas, pos: Float, ink: Int) {
+    fun drawBehind(canvas: Canvas, pos: Float, ink: (Float) -> Int) {
         for (i in 0 until size) {
             val d = distance(pos, i)
             val alpha = lerp(0.85f, 0.15f, depth(d)) *
@@ -330,12 +357,13 @@ class LyricSheet(
             canvas.scale(s, s)
             canvas.translate(-layout.width / 2f, -layout.height / 2f)
             val img = behinds[i]
+            val color = ink(centerY(i))
             if (img != null) {
-                maskPaint.color = ink
+                maskPaint.color = color
                 maskPaint.alpha = (alpha * 255).roundToInt()
                 canvas.drawBitmap(img, 0f, 0f, maskPaint)
             } else {  // not rendered yet: draw the text directly this once
-                layout.paint.color = ink
+                layout.paint.color = color
                 layout.paint.alpha = (alpha * 255).roundToInt()
                 layout.draw(canvas)
             }

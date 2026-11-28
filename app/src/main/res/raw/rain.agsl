@@ -22,6 +22,9 @@
 //     behind the lyric wherever the background is bright (readability).
 //   - Static noise (frost blotches, grain, per-pixel randomness) comes from
 //     pre-made textures instead of being recomputed every frame.
+//   - Rain and snow run along gravity; drops act as stronger little lenses
+//     with a focus crescent; the sung word swells and sung words lift; warm
+//     film-like halation around bright light.
 //
 // This runs as a RenderEffect: `sharp` is the live layer it is applied to.
 
@@ -34,6 +37,8 @@ uniform float grain;         // film grain strength, 0..1
 uniform shader wipeMap;      // where a finger has wiped the glass (alpha), fading back
 uniform float frost;         // 0 = clear glass, 1 = heavy frost
 uniform float2 tilt;         // phone tilt, roughly -1..1 on each axis
+uniform float lean;          // which way is down on the screen (slope, + = right): rain runs that way
+uniform float halation;      // warm red glow around bright light, like film, 0..1
 
 uniform shader sharp;        // live layer behind the glass: cover + other lyric lines
 
@@ -69,8 +74,17 @@ uniform float3 tintColor;    // overall colour grade multiplier, from the cover
 uniform float3 iceColor;     // frost milkiness colour, from the cover
 uniform float3 textColor;    // light lyric colour: white leaning slightly toward the cover
 uniform float3 inkColor;     // dark lyric colour, for bright covers: the cover's deep tone
-uniform float inkMix;        // 0 = light text (dark covers) .. 1 = dark text (bright covers)
-uniform float backBright;    // how bright the cover is behind the lyrics, 0..1
+// Per lyric slot, measured from the background right behind that line:
+uniform float inkMix;        // 0 = light text .. 1 = dark text (bright background)
+uniform float inkMix2;
+uniform float lineLum;       // background brightness behind the line, 0..1
+uniform float lineLum2;
+uniform float plate;         // 0..1: extra frost behind the line (busy background)
+uniform float plate2;
+
+uniform shader hazeMap;      // the background pre-blurred (used when the phone is warm)
+// HAZE_TAPS and HAZE_MAP are filled in by the app (3 quality levels):
+// blur samples per pixel, and how much of the pre-blurred copy to use.
 
 uniform shader noiseTile;    // repeating noise: r,g = per-pixel random, b = fine grain
 uniform shader frostMap;     // frost blotchiness over the screen (r)
@@ -82,6 +96,12 @@ uniform float sweepX;        // how far along that row the singing is
 uniform float4 rowEdges2;
 uniform float sweepRow2;
 uniform float sweepX2;
+// The word being sung, per slot: its box in bitmap pixels (centre x, y, half
+// width, half height), and how much it's swelling right now (it pops as it starts).
+uniform float4 wordBox;
+uniform float wordPulse;
+uniform float4 wordBox2;
+uniform float wordPulse2;
 
 // ---- Pseudo-random numbers: same input -> same "random" output ----
 float3 N13(float p) {
@@ -198,6 +218,11 @@ float lyricShadowAt(float slot, float2 p) {
     return float(lyricShadow2.eval(p).r);
 }
 
+// Rain space: sheared so the drops run along gravity when the phone leans.
+float2 rainSpace(float2 p) {
+    return float2(p.x + p.y * lean, p.y);
+}
+
 // Keep lookups inside the layer, so screen edges don't pull in black.
 float2 inside(float2 p) {
     return clamp(p, float2(.5), iResolution - .5);
@@ -208,7 +233,8 @@ float2 inside(float2 p) {
 // Only works near the line: everywhere else returns straight away.
 float3 lyricLine(float3 col, float2 fragCoord, float2 refr, float2 ca, float3 haze, float slot,
                  float2 origin, float2 size, float2 center, float2 radius, float scale,
-                 float bump, float alpha, float4 rows, float sRow, float sX) {
+                 float bump, float alpha, float4 rows, float sRow, float sX, float ink, float lum,
+                 float4 word, float pulse) {
     float2 Lq = toLyric(fragCoord, center, scale, origin);
     // The margin covers the dome's magnification and the shadow's offset.
     if (alpha < .002 || Lq.x < -40. || Lq.y < -40. || Lq.x > size.x + 40. || Lq.y > size.y + 40.) return col;
@@ -216,19 +242,24 @@ float3 lyricLine(float3 col, float2 fragCoord, float2 refr, float2 ca, float3 ha
     float2 d = (fragCoord - center) / radius;
     float z = sqrt(max(0., 1. - dot(d, d)));
     float2 near = -tilt * 6.;  // nearer than the glass: shifts the other way
-    float2 L = toLyric(domeWarp(fragCoord, center, radius, bump) + near, center, scale, origin);  // in the bitmap
+    // The word being sung swells for a moment as it starts (a small dome of its own).
+    float2 p = fragCoord;
+    if (pulse > .001) p = domeWarp(p, (word.xy + origin - center) * scale + center, word.zw * scale, pulse);
+    float2 L = toLyric(domeWarp(p, center, radius, bump) + near, center, scale, origin);  // in the bitmap
     float2 Lr = L + refr * .6;                             // drops bend it a little
     float2 lca = ca * .6;
-
-    half4 ly = lyricText(slot, Lr);
-    float3 lyc = float3(float(lyricText(slot, Lr + lca).r), float(ly.g), float(lyricText(slot, Lr - lca).b));
 
     // Word highlight: rows already sung are lit; the row being sung is lit up
     // to the sweep point with a soft edge; the rest is dimmer and see-through.
     float row = step(rows.x, Lr.y) + step(rows.y, Lr.y) + step(rows.z, Lr.y) + step(rows.w, Lr.y);
     float sung = clamp(step(row + .5, sRow)
                        + (1. - step(.5, abs(row - sRow))) * smoothstep(sX + 26., sX - 26., Lr.x), 0., 1.);
-    float lit = mix(mix(.42, .55, inkMix), 1., sung);
+    float lit = mix(mix(.42, .55, ink), 1., sung);
+
+    // Sung words rise a little off the glass; their shadow stays put.
+    float2 Lt = Lr + float2(0., 3. * sung);
+    half4 ly = lyricText(slot, Lt);
+    float3 lyc = float3(float(lyricText(slot, Lt + lca).r), float(ly.g), float(lyricText(slot, Lt - lca).b));
     float a = float(ly.a) * alpha * lit;
 
     // Light the dome from the top-left, in front (y points down on Android).
@@ -236,8 +267,8 @@ float3 lyricLine(float3 col, float2 fragCoord, float2 refr, float2 ca, float3 ha
     float3 light3 = normalize(float3(-.35 - tilt.x * .5, -.55 - tilt.y * .5, .75));
     float light = clamp(dot(normal, light3), 0., 1.);
     float shade = mix(.6, 1.08, light);        // darker as it curves away
-    float shine = pow(light, 24.) * mix(.5, .25, inkMix);  // small bright highlight
-    float3 tc = mix(textColor, inkColor, inkMix);
+    float shine = pow(light, 24.) * mix(.5, .25, ink);  // small bright highlight
+    float3 tc = mix(textColor, inkColor, ink);
     float3 text = (lyc * tc * shade + shine * float(ly.a)) * alpha * lit;
 
     // Shadows: a faint one just below (floats higher as the dome swells),
@@ -248,15 +279,16 @@ float3 lyricLine(float3 col, float2 fragCoord, float2 refr, float2 ca, float3 ha
     float contact = clamp(lyricShadowAt(slot, Ls) * 1.6, 0., 1.) * alpha;
     float glow = clamp(lyricGlowAt(slot, L) * 2.2, 0., 1.) * alpha;
 
-    col *= 1. - contact * mix(.2, .12, inkMix);  // contact shadow
+    col *= 1. - contact * mix(.2, .12, ink);  // contact shadow
     // Light text: a wide soft shade, a little more on mid-bright covers.
-    col *= 1. - glow * (.16 + .2 * smoothstep(.3, .6, backBright)) * (1. - inkMix);
+    col *= 1. - glow * (.16 + .2 * smoothstep(.3, .6, lum)) * (1. - ink);
     // Dark text: a soft pale haze instead, lifting it off a busy background.
-    col = mix(col, float3(.97) * mix(float3(1.), iceColor, .3), glow * .35 * inkMix);
+    col = mix(col, float3(.97) * mix(float3(1.), iceColor, .3), glow * .35 * ink);
     col = col * (1. - a) + text;                 // the text (premultiplied alpha)
     // Halation: a glow in the text's own colour, leaning toward the cover's
     // main tone, stronger around the words already sung.
-    col += glow * glow * mix(textColor, haloColor, .55) * .2 * mix(.5, 1., sung) * (1. - inkMix);
+    float3 hc = mix(mix(textColor, haloColor, .55), float3(1., .42, .22), .5 * halation);  // warmer with halation
+    col += glow * glow * hc * .2 * mix(.5, 1., sung) * (1. - ink);
 
     return col;
 }
@@ -280,9 +312,9 @@ half4 main(float2 fragCoord) {
         float staticDrops = smoothstep(-.5, 1., rainAmount) * 2.;
         float layer1 = smoothstep(.25, .75, rainAmount);
         float layer2 = smoothstep(.0, .5, rainAmount);
-        c = Drops(uv, t, staticDrops, layer1, layer2);
-        float cx = Drops(uv + e, t, staticDrops, layer1, layer2).x;
-        float cy = Drops(uv + e.yx, t, staticDrops, layer1, layer2).x;
+        c = Drops(rainSpace(uv), t, staticDrops, layer1, layer2);
+        float cx = Drops(rainSpace(uv + e), t, staticDrops, layer1, layer2).x;
+        float cy = Drops(rainSpace(uv + e.yx), t, staticDrops, layer1, layer2).x;
         n = float2(cx - c.x, cy - c.x);
     } else if (weather > 1.5 && weather < 2.5) {
         // Mist: fine condensation beads that come and go, nothing slides.
@@ -304,7 +336,9 @@ half4 main(float2 fragCoord) {
 
     // ---- Looking through the glass ----
     float2 center = .5 * iResolution;
-    float2 refr = float2(n.x, -n.y) * iResolution;  // refraction, in y-down pixels
+    // Refraction, in y-down pixels. A drop is a little lens: it shows the world
+    // behind it flipped and shrunk, so the bend is strongest inside drops.
+    float2 refr = float2(n.x, -n.y) * iResolution * (1. + .7 * dropMask);
     // Parallax: the world behind the glass is deeper, so it shifts against the
     // glass when the phone tilts. Zoomed 3% so the shift never shows an edge.
     float2 behind = center + (fragCoord - center) * .97 + tilt * 18. + refr;
@@ -325,23 +359,30 @@ half4 main(float2 fragCoord) {
     float bottom = smoothstep(.35, 0., UV.y);
     float focus = smoothstep(.08, .4, abs(fragCoord.y - focusY) / iResolution.y);
     float thickness = clamp(frost * (.45 + (patches - .5) * .9 + edge * .3 + bottom * .2 + focus * .4), 0., 1.);
+    // Readability: on a busy background, the glass right behind the line
+    // fogs over a little more (like breath on a window), blurring the clutter
+    // away instead of darkening it.
+    float pm = plate * lyricAlpha * smoothstep(1.35, .55, length((fragCoord - lyricCenter) / (lyricRadius * 1.25)))
+             + plate2 * lyricAlpha2 * smoothstep(1.35, .55, length((fragCoord - lyricCenter2) / (lyricRadius2 * 1.25)));
+    thickness = mix(thickness, max(thickness, .8), clamp(pm, 0., 1.));
 
     // Frosted glass scatters light: each pixel sees a slightly random nearby point.
     float2 jitter = (float2(nz.rg) - .5) * mix(2., 22., thickness);
     float3 scattered = float3(sharp.eval(inside(behind + jitter)).rgb);
 
-    // Haze: average 8 points on a spiral, turned randomly per pixel.
+    // Haze: average points on a spiral, turned randomly per pixel.
     // Thicker frost = wider spiral = blurrier.
     float rad = mix(14., 64., thickness);
     float rot = fract(float(nz.r + nz.g) * 37.13) * 6.2832;
     float3 haze = float3(0.);
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < HAZE_TAPS; i++) {
         float fi = float(i);
         float a = fi * 2.39996 + rot;          // golden angle
-        float r = sqrt((fi + .5) / 8.) * rad;
+        float r = sqrt((fi + .5) / float(HAZE_TAPS)) * rad;
         haze += float3(sharp.eval(inside(behind + float2(cos(a), sin(a)) * r)).rgb);
     }
-    haze /= 8.;
+    haze /= float(HAZE_TAPS);
+    haze = mix(haze, float3(hazeMap.eval(behind).rgb), HAZE_MAP);
 
     float3 frosted = mix(scattered, haze, smoothstep(.15, .85, thickness));
     frosted = frosted * (1. - .22 * thickness) + iceColor * (.20 * thickness);  // milky ice
@@ -359,7 +400,7 @@ half4 main(float2 fragCoord) {
         for (int i = 0; i < 3; i++) {
             float fi = float(i);
             float sc = 9. - fi * 3.;
-            float2 p = uv * sc + float2(sin(iTime * .23 + fi * 1.7) * .4, iTime * (.16 + fi * .1));
+            float2 p = rainSpace(uv) * sc + float2(sin(iTime * .23 + fi * 1.7) * .4, iTime * (.16 + fi * .1));
             p.x += sin(p.y * 1.3 + fi * 2.1) * .18;
             float2 id = floor(p);
             float2 f = fract(p) - .5;
@@ -376,7 +417,14 @@ half4 main(float2 fragCoord) {
     }
 
     // Bloom: the brightest lights behind the glass bleed a soft glow.
-    col += max(haze - .45, 0.) * .7 * mix(float3(1.), haloColor, .4);
+    col += max(haze - .45, 0.) * .55 * mix(float3(1.), haloColor, .4);
+    // Halation: like light scattering back through film, bright spots get a
+    // warm red-orange fringe, mostly just outside them (where the blur is
+    // brighter than the sharp image).
+    float lh = dot(haze, float3(.2126, .7152, .0722));
+    float lc = dot(clearCol, float3(.2126, .7152, .0722));
+    float fringe = max(lh - lc, 0.) * smoothstep(.3, .75, lh);
+    col += (fringe * 1.6 + max(lh - .6, 0.) * .45) * halation * float3(1., .36, .14);
 
     // ---- Drops catch the light (light moves as the phone tilts) ----
     float2 lightDir = normalize(float2(-1., 1.) + float2(tilt.x, -tilt.y) * .8);
@@ -384,6 +432,9 @@ half4 main(float2 fragCoord) {
     col += spec * spec * .35 * dropMask;
     float rim = dropMask - smoothstep(.3, .6, c.x);
     col *= 1. - rim * .15;
+    // Each drop focuses light into a soft bright crescent on its far side.
+    float caustic = clamp(-dot(n, lightDir) * 50., 0., 1.);
+    col += caustic * caustic * .1 * dropMask * (.3 + clearCol);
 
     // Lightning: the whole scene lights up for a moment, cold white.
     col += flash * (.18 + haze * .9) * float3(.86, .91, 1.);
@@ -394,9 +445,9 @@ half4 main(float2 fragCoord) {
 
     // ---- Lyric lines on the glass (the one leaving and the one arriving) ----
     col = lyricLine(col, fragCoord, refr, ca, haze, 0., lyricOrigin, lyricSize, lyricCenter, lyricRadius,
-                    lyricScale, bulge, lyricAlpha, rowEdges, sweepRow, sweepX);
+                    lyricScale, bulge, lyricAlpha, rowEdges, sweepRow, sweepX, inkMix, lineLum, wordBox, wordPulse);
     col = lyricLine(col, fragCoord, refr, ca, haze, 1., lyricOrigin2, lyricSize2, lyricCenter2, lyricRadius2,
-                    lyricScale2, bulge2, lyricAlpha2, rowEdges2, sweepRow2, sweepX2);
+                    lyricScale2, bulge2, lyricAlpha2, rowEdges2, sweepRow2, sweepX2, inkMix2, lineLum2, wordBox2, wordPulse2);
 
     // ---- Film grain, changing 24 times a second like real film ----
     float2 grainShift = float2(mod(floor(iTime * 24.), 97.) * 37., mod(floor(iTime * 24.), 89.) * 53.);
