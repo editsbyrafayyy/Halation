@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_description">What\'s playing, with the current lyric line while Halation is open</string>
+    <string name="play_pause">Play or pause</string>
+    <string name="open_halation">Open Halation</string>
+</resources>

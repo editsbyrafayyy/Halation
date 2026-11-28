@@ -4,8 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.drawable.Drawable
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.net.Uri
@@ -13,18 +15,39 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.service.notification.NotificationListenerService
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationManagerCompat
 
-/**
- * Exists only so Android lets us see media sessions. Being an enabled
- * notification listener is the permission that unlocks
- * MediaSessionManager.getActiveSessions(). We never read notifications.
- */
-class MediaListener : NotificationListenerService()
+/** Playing Spotify > anything playing > paused Spotify > anything. */
+fun chooseController(list: List<MediaController>): MediaController? {
+    fun playing(c: MediaController) = c.playbackState?.state == PlaybackState.STATE_PLAYING
+    return list.firstOrNull { it.packageName == SPOTIFY && playing(it) }
+        ?: list.firstOrNull(::playing)
+        ?: list.firstOrNull { it.packageName == SPOTIFY }
+        ?: list.firstOrNull()
+}
+
+private const val SPOTIFY = "com.spotify.music"
+
+/** The song described by a media session's metadata, or null if there's none. */
+fun trackOf(m: MediaMetadata?): Track? {
+    val title = m?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+    if (m == null || title.isEmpty()) return null
+    return Track(
+        title = title,
+        artist = m.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST).orEmpty(),
+        album = m.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),
+        durationMs = m.getLong(MediaMetadata.METADATA_KEY_DURATION),
+        art = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: m.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON),
+        artUri = m.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
+            ?: m.getString(MediaMetadata.METADATA_KEY_ART_URI),
+    )
+}
 
 data class Track(
     val title: String,
@@ -32,6 +55,8 @@ data class Track(
     val album: String,
     val durationMs: Long,
     val art: Bitmap?,
+    /** Where the music app says the cover can be fetched (sometimes a bigger copy), if anywhere. */
+    val artUri: String? = null,
 ) {
     /** Same song = same key, even if the cover arrives a moment later. */
     val key get() = "$title|$artist|$album|$durationMs"
@@ -46,6 +71,17 @@ class NowPlaying(private val context: Context) {
     var hasAccess by mutableStateOf(false); private set
     var track by mutableStateOf<Track?>(null); private set
     var isPlaying by mutableStateOf(false); private set
+
+    /**
+     * Extra buttons the music app publishes with its media controls (Spotify's
+     * notification shows like / shuffle / repeat this way). Ours to show and press.
+     */
+    var customActions by mutableStateOf<List<PlaybackState.CustomAction>>(emptyList()); private set
+    /** The next song in the queue, if the music app shares its queue. */
+    var upNext by mutableStateOf<String?>(null); private set
+    var queueSize by mutableStateOf(0); private set
+    /** Which app we're following, e.g. com.spotify.music. */
+    var source by mutableStateOf<String?>(null); private set
 
     // Position is reported as "it was X ms at time T, moving at speed S";
     // we extrapolate from that, so it is smooth between updates.
@@ -70,6 +106,7 @@ class NowPlaying(private val context: Context) {
             if (state?.state != PlaybackState.STATE_PLAYING) refresh()
         }
         override fun onSessionDestroyed() = refresh()
+        override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) = readQueue()
     }
 
     /** Re-checks permission and re-picks the session. Call on resume. */
@@ -96,34 +133,32 @@ class NowPlaying(private val context: Context) {
         controller = null
     }
 
-    /** Playing Spotify > anything playing > paused Spotify > anything. */
     private fun pick(list: List<MediaController>) {
-        fun playing(c: MediaController) = c.playbackState?.state == PlaybackState.STATE_PLAYING
-        val best = list.firstOrNull { it.packageName == SPOTIFY && playing(it) }
-            ?: list.firstOrNull(::playing)
-            ?: list.firstOrNull { it.packageName == SPOTIFY }
-            ?: list.firstOrNull()
+        val best = chooseController(list)
         if (best?.sessionToken == controller?.sessionToken) return
         controller?.unregisterCallback(callback)
         controller = best
+        source = best?.packageName
         best?.registerCallback(callback, main)
         readMetadata(best?.metadata)
         readState(best?.playbackState)
+        readQueue()
+    }
+
+    private fun readQueue() {
+        val c = controller
+        val q = c?.queue.orEmpty()
+        queueSize = q.size
+        val active = c?.playbackState?.activeQueueItemId ?: -1
+        val at = q.indexOfFirst { it.queueId == active }
+        upNext = q.getOrNull(at + 1)?.takeIf { at >= 0 }?.description?.let { d ->
+            listOfNotNull(d.title?.toString(), d.subtitle?.toString()).filter(String::isNotBlank).joinToString(" · ")
+        }
     }
 
     private fun readMetadata(m: MediaMetadata?) {
-        val title = m?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-        if (m == null || title.isEmpty()) { track = null; return }
-        val next = Track(
-            title = title,
-            artist = m.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                ?: m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST).orEmpty(),
-            album = m.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),
-            durationMs = m.getLong(MediaMetadata.METADATA_KEY_DURATION),
-            art = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                ?: m.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                ?: m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON),
-        )
+        val next = trackOf(m)
+        if (next == null) { track = null; return }
         val old = track
         // Apps often send the cover in a second update; don't treat that as a new song.
         if (old != null && old.key == next.key && (next.art == null || next.art === old.art)) return
@@ -135,6 +170,32 @@ class NowPlaying(private val context: Context) {
         anchorPos = s?.position ?: 0L
         anchorTime = s?.lastPositionUpdateTime?.takeIf { it > 0 } ?: SystemClock.elapsedRealtime()
         speed = s?.playbackSpeed?.takeIf { it > 0f } ?: 1f
+        customActions = s?.customActions.orEmpty()
+        readQueue()
+    }
+
+    fun sendCustomAction(a: PlaybackState.CustomAction) =
+        controller?.transportControls?.sendCustomAction(a, a.extras)
+
+    /** A custom action's icon, from the music app's own resources. */
+    fun iconFor(a: PlaybackState.CustomAction): Drawable? {
+        val pkg = controller?.packageName ?: return null
+        return try {
+            context.packageManager.getResourcesForApplication(pkg).getDrawable(a.icon, null)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Plays (if paused), e.g. when starting to sync lyrics. */
+    fun play() {
+        if (!isPlaying) playPause()
+    }
+
+    /** Pauses whatever we're following (used by the sleep timer). */
+    fun pause() {
+        controller?.transportControls?.pause()
+        isPlaying = false
     }
 
     /** Where the song is right now, in ms. */
@@ -184,7 +245,4 @@ class NowPlaying(private val context: Context) {
         )
     }
 
-    private companion object {
-        const val SPOTIFY = "com.spotify.music"
-    }
 }
