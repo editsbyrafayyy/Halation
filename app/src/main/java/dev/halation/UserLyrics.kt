@@ -32,6 +32,34 @@ object UserLyrics {
     fun remove(dir: File, track: Track) = file(dir, track).delete()
 }
 
+private fun stamp(ms: Long): String {
+    val t = ms.coerceAtLeast(0)
+    return "%02d:%02d.%02d".format(t / 60_000, t / 1000 % 60, t % 1000 / 10)
+}
+
+/**
+ * Word-timed lyrics as enhanced LRC: "[01:23.45]<01:23.45>every <01:23.90>word".
+ * `words[i]` holds line i's words and when each starts.
+ */
+fun toEnhancedLrc(lines: List<String>, words: List<List<Word>>): String = buildString {
+    for (i in lines.indices) {
+        val line = lines[i]
+        val w = words[i]
+        append('[').append(stamp(w.firstOrNull()?.ms ?: 0)).append(']')
+        var at = 0
+        for (word in w) {
+            append(line, at, word.start)
+            append('<').append(stamp(word.ms)).append('>')
+            append(line, word.start, word.end)
+            at = word.end
+        }
+        append(line.substring(at)).append('\n')
+    }
+}
+
+/** The words of a line (runs of non-space), as character ranges. */
+fun wordRanges(line: String): List<IntRange> = Regex("""\S+""").findAll(line).map { it.range }.toList()
+
 /** Lines and their start times as LRC text: "[01:23.45]line". */
 fun toLrc(lines: List<String>, times: List<Long>): String = buildString {
     for (i in lines.indices) {

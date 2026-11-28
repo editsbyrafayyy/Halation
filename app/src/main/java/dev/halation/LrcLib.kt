@@ -449,9 +449,10 @@ object LrcLib {
     fun parseLrc(lrc: String): SyncedLyrics? {
         val stamp = Regex("""\[(\d+):(\d+(?:\.\d+)?)]""")
         val offsetTag = Regex("""\[offset:\s*([+-]?\d+)]""", RegexOption.IGNORE_CASE)
-        val wordStamp = Regex("""<\d+:\d+(?:\.\d+)?>""")
+        val wordStamp = Regex("""<(\d+):(\d+(?:\.\d+)?)>""")
         var offset = 0L
-        val timed = mutableListOf<Pair<Long, String>>()
+        class Timed(val ms: Long, val text: String, val words: List<Word>?)
+        val timed = mutableListOf<Timed>()
 
         for (raw in lrc.lines()) {
             var rest = raw.trim()
@@ -462,13 +463,40 @@ object LrcLib {
                 times += m.groupValues[1].toLong() * 60_000 + (m.groupValues[2].toDouble() * 1000).toLong()
                 rest = rest.substring(m.range.last + 1).trimStart()
             }
-            val text = rest.replace(wordStamp, "").trim()
-            if (times.isEmpty() || text.isEmpty()) continue  // instrumental gaps: keep the previous line
-            times.forEach { timed += it to text }
+            // Enhanced LRC: "<01:02.30>word" marks when each word is sung.
+            val sb = StringBuilder()
+            val words = mutableListOf<Word>()
+            var pending: Long? = null
+            var at = 0
+            fun text(part: String) {
+                val ms = pending
+                if (ms == null) { sb.append(part); return }
+                val lead = part.length - part.trimStart().length
+                sb.append(part, 0, lead)
+                val core = part.trim()
+                if (core.isNotEmpty()) words += Word(sb.length, sb.length + core.length, ms)
+                sb.append(part, lead, part.length)
+                pending = null
+            }
+            for (m in wordStamp.findAll(rest)) {
+                text(rest.substring(at, m.range.first))
+                pending = m.groupValues[1].toLong() * 60_000 + (m.groupValues[2].toDouble() * 1000).toLong()
+                at = m.range.last + 1
+            }
+            text(rest.substring(at))
+            val full = sb.toString()
+            val lead = full.length - full.trimStart().length
+            val line = full.trim()
+            if (times.isEmpty() || line.isEmpty()) continue  // instrumental gaps: keep the previous line
+            val shifted = words.takeIf { it.isNotEmpty() && times.size == 1 }
+                ?.map { Word(it.start - lead, it.end - lead, (it.ms - offset).coerceAtLeast(0)) }
+            times.forEach { timed += Timed(it, line, shifted) }
         }
         if (timed.isEmpty()) return null
-        timed.sortBy { it.first }
+        timed.sortBy { it.ms }
         // A positive offset means the lyrics should appear sooner.
-        return SyncedLyrics(timed.map { it.second }, timed.map { (it.first - offset).coerceAtLeast(0) })
+        return SyncedLyrics(
+            timed.map { it.text }, timed.map { (it.ms - offset).coerceAtLeast(0) }, timed.map { it.words },
+        )
     }
 }

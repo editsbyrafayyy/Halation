@@ -29,3 +29,19 @@ class SyncTest {
         }
     }
 }
+
+class WordSyncTest {
+    @org.junit.Test fun wordTimingSurvivesTheRoundTrip() {
+        val lines = listOf("let it  pour", "on us")
+        val words = lines.mapIndexed { i, l ->
+            wordRanges(l).mapIndexed { k, r -> Word(r.first, r.last + 1, 1000L * i * 10 + k * 400L) }
+        }
+        val back = LrcLib.parseLrc(toEnhancedLrc(lines, words))!!
+        org.junit.Assert.assertEquals(lines, back.lines)
+        org.junit.Assert.assertEquals(listOf(0L, 10_000L), back.times)
+        val w = back.words[0]!!
+        org.junit.Assert.assertEquals(listOf("let", "it", "pour"), w.map { back.lines[0].substring(it.start, it.end) })
+        org.junit.Assert.assertEquals(listOf(0L, 400L, 800L), w.map { it.ms })
+        org.junit.Assert.assertTrue(back.hasWordTiming)
+    }
+}

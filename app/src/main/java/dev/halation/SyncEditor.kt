@@ -38,6 +38,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,6 +76,14 @@ fun SyncEditor(
     val scope = rememberCoroutineScope()
     val taps = remember { mutableStateListOf<Long>() }
     var phase by remember { mutableStateOf(Phase.Intro) }
+    // Word by word: a tap for every word (which line, which characters), not every line.
+    var byWord by remember { mutableStateOf(false) }
+    val units = remember(lines) { lines.flatMapIndexed { i, l -> wordRanges(l).map { i to it } } }
+    val total = if (byWord) units.size else lines.size
+    /** The line each tap so far started (word by word: the first word's tap). */
+    fun lineTimes(): List<Long> =
+        if (!byWord) taps.toList()
+        else lines.indices.map { i -> units.indexOfFirst { it.first == i }.let { k -> taps.getOrElse(k) { 0L } } }
     var saved by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -83,14 +95,21 @@ fun SyncEditor(
     }
 
     fun save() {
-        UserLyrics.save(userDir, track, toLrc(lines, taps))
+        val lrc = if (byWord) {
+            toEnhancedLrc(lines, lines.indices.map { i ->
+                units.withIndex().filter { it.value.first == i }
+                    .map { (k, u) -> Word(u.second.first, u.second.last + 1, taps[k]) }
+            })
+        } else toLrc(lines, taps)
+        UserLyrics.save(userDir, track, lrc)
         saved = true
     }
 
     fun publish() {
         phase = Phase.Publishing
         job = scope.launch {
-            when (val r = LrcPublish.publish(track, lines, taps.toList())) {
+            // (LRCLIB gets line timing: that's what every app reads.)
+            when (val r = LrcPublish.publish(track, lines, lineTimes())) {
                 LrcPublish.Result.Done -> phase = Phase.Published
                 is LrcPublish.Result.Failed -> { failure = r.reason; phase = Phase.Failed }
             }
@@ -117,16 +136,23 @@ fun SyncEditor(
             when (phase) {
                 Phase.Intro -> {
                     Body(
-                        if (ours) "Tap the big button the moment each line starts. The song restarts from " +
-                            "the beginning; take your time, and use Undo if you miss one.\n\n${lines.size} lines."
+                        if (ours) "Tap the big button the moment each line starts (or, word by word, each word: " +
+                            "slower, but the words light up as they're sung). The song restarts from the " +
+                            "beginning; take your time, and use Undo if you miss one.\n\n" +
+                            "${lines.size} lines, ${units.size} words."
                         else "This song isn't playing any more. Play it again to time it.",
                     )
                     Spacer(Modifier.weight(1f))
-                    if (ours) Pill("Start", strong = true) {
-                        taps.clear()
-                        player.seekTo(0)
-                        player.play()
-                        phase = Phase.Tapping
+                    if (ours) {
+                        Pill("Line by line", strong = true) {
+                            byWord = false
+                            taps.clear(); player.seekTo(0); player.play(); phase = Phase.Tapping
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Pill("Word by word", strong = false) {
+                            byWord = true
+                            taps.clear(); player.seekTo(0); player.play(); phase = Phase.Tapping
+                        }
                     }
                     if (mine) {
                         Spacer(Modifier.height(10.dp))
@@ -142,16 +168,33 @@ fun SyncEditor(
                 }
 
                 Phase.Tapping -> {
-                    val next = taps.size
+                    // The line being timed: word by word, the line of the next word.
+                    val next = if (byWord) units.getOrNull(taps.size)?.first ?: lines.lastIndex else taps.size
                     Text(
-                        "${clockText(position)} · line ${next + 1} of ${lines.size}",
+                        if (byWord) "${clockText(position)} · word ${taps.size + 1} of ${units.size}"
+                        else "${clockText(position)} · line ${next + 1} of ${lines.size}",
                         color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp,
                     )
                     Spacer(Modifier.weight(1f))
                     Faint(lines.getOrNull(next - 1))
                     Spacer(Modifier.height(14.dp))
+                    val line = lines.getOrNull(next).orEmpty()
+                    val shown = if (!byWord) AnnotatedString(line) else buildAnnotatedString {
+                        // Timed words bright, the next one underlined, the rest faint.
+                        append(line)
+                        addStyle(SpanStyle(color = Color.White.copy(alpha = 0.4f)), 0, line.length)
+                        units.withIndex().filter { it.value.first == next }.forEach { (k, u) ->
+                            val r = u.second
+                            when {
+                                k < taps.size -> addStyle(SpanStyle(color = Color.White), r.first, r.last + 1)
+                                k == taps.size -> addStyle(
+                                    SpanStyle(color = Color.White, textDecoration = TextDecoration.Underline), r.first, r.last + 1,
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        lines.getOrNull(next).orEmpty(), color = Color.White, fontSize = 24.sp, lineHeight = 31.sp,
+                        shown, color = Color.White, fontSize = 24.sp, lineHeight = 31.sp,
                         fontFamily = font, textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(14.dp))
@@ -160,9 +203,10 @@ fun SyncEditor(
                     TapButton {
                         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                         // A tap lands a little after you hear the line: move it back a touch.
-                        val t = (player.positionMs() - 120).coerceAtLeast((taps.lastOrNull() ?: -50) + 50)
+                        val gap = if (byWord) 30 else 50
+                        val t = (player.positionMs() - 120).coerceAtLeast((taps.lastOrNull() ?: -gap.toLong()) + gap)
                         taps += t
-                        if (taps.size == lines.size) phase = Phase.Review
+                        if (taps.size == total) phase = Phase.Review
                     }
                     Spacer(Modifier.height(20.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -170,7 +214,7 @@ fun SyncEditor(
                             if (taps.isNotEmpty()) {
                                 taps.removeAt(taps.size - 1)
                                 // Back to just before the line you're redoing.
-                                player.seekTo(((taps.lastOrNull() ?: 0L) - 1500).coerceAtLeast(0))
+                                player.seekTo(((taps.lastOrNull() ?: 0L) - if (byWord) 1000 else 1500).coerceAtLeast(0))
                             }
                         }
                         Pill(if (player.isPlaying) "Pause" else "Play", strong = false) { player.playPause() }
@@ -180,7 +224,7 @@ fun SyncEditor(
 
                 Phase.Review -> {
                     Body(
-                        if (!saved) "All ${lines.size} lines timed."
+                        if (!saved) (if (byWord) "All ${units.size} words timed." else "All ${lines.size} lines timed.")
                         else "Saved on your phone: this song now uses your timing.",
                     )
                     Spacer(Modifier.weight(1f))
