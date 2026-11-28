@@ -76,6 +76,8 @@ class Backdrop(
     val placeholder: Boolean = false,
     /** True when the picture is the artist's photo, not the cover (so it fades in, not swaps). */
     val artistPhoto: Boolean = false,
+    /** Which picture the music app sent (its fingerprint): a different one fades in, the same one sharper swaps. */
+    val picture: Int? = null,
 ) {
     private val art = readable(source)
     val style = effectiveStyle(art, style)

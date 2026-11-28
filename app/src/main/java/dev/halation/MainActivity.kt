@@ -520,7 +520,10 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
     // ---- Covers: the background for each song, made off the main thread ----
     var artInfo by remember { mutableStateOf("") }
     val builtBackdrop by produceState<Backdrop?>(
-        null, sceneKey, screen, styleNow, settings.sharperCovers, track?.art != null,
+        null, sceneKey, screen, styleNow, settings.sharperCovers, artSig,
+    // Which picture the app sent (not just whether): apps sometimes send the last
+    // song's cover with the new song, then the right one a moment later.
+    val artSig = remember(track?.art) { track?.art?.let(ArtFetcher::signature) }
     ) {
         if (screen.width == 0) return@produceState
         val w = screen.width
@@ -528,7 +531,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         val style = styleNow
         val key = sceneKey
         suspend fun make(b: Bitmap, placeholder: Boolean = false, photo: Boolean = false) =
-            withContext(Dispatchers.Default) { Backdrop(b, w, h, style, key, placeholder, photo) }
+            withContext(Dispatchers.Default) { Backdrop(b, w, h, style, key, placeholder, photo, artSig) }
         val t = track
         if (t == null) {
             val a = testArt ?: fallbackCover
@@ -536,7 +539,8 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
             value = make(a)
             return@produceState
         }
-        val small = t.art
+        // No picture in the update, but an address for one on the phone: read it from there.
+        val small = t.art ?: ArtFetcher.local(context, t.artUri)
         // A sharper copy, if it comes quickly: then the cover changes once, not twice.
         val fetch = if (settings.sharperCovers) async { ArtFetcher.find(t, small, context.cacheDir) } else null
         val quick = fetch?.let { withTimeoutOrNull(HIRES_WAIT_MS) { it.await() } }
@@ -544,7 +548,19 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         artInfo = first?.let { "${it.width}×${it.height} (${quick?.source ?: player.source ?: "app"})" } ?: "none yet"
         value = make(first ?: fallbackCover, placeholder = first == null)
         if (quick == null && fetch != null) {
-            val hi = fetch.await() ?: return@produceState
+            var hi = fetch.await()
+            // Nothing at all to show (no cover from the app, the lookup failed, a bad
+            // connection?): try again a couple of times while the song plays.
+            var tries = 0
+            while (hi == null && small == null && tries < 3) {
+                delay(listOf(8_000L, 20_000L, 45_000L)[tries++])
+                artInfo = "none yet (try ${tries + 1})"
+                hi = ArtFetcher.find(t, null, context.cacheDir)
+            }
+            if (hi == null) {
+                if (small == null) artInfo = "none found"
+                return@produceState
+            }
             artInfo = "${hi.bitmap.width}×${hi.bitmap.height} (${hi.source})"
             value = make(hi.bitmap)  // the same picture, sharper: swaps in without a fade
         }
@@ -597,7 +613,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
     fun showBackdrop(nb: Backdrop, ms: Int, easing: Easing) {
         val cur = shownBackdrop
         if (cur != null && cur.key == nb.key && cur.style == nb.style && cur.placeholder == nb.placeholder &&
-            cur.artistPhoto == nb.artistPhoto
+            cur.artistPhoto == nb.artistPhoto && cur.picture == nb.picture
         ) {
             shownBackdrop = nb  // the same picture, just sharper: any running fade carries on
             return

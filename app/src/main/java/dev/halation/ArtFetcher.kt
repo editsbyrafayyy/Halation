@@ -38,7 +38,10 @@ object ArtFetcher {
         val dir = File(cacheDir, "art").apply { mkdirs() }
         val file = File(dir, hash(track.key) + ".jpg")
         if (file.exists()) {
-            decode(file.readBytes())?.let { return@withContext Cover(it, "saved") }
+            val saved = runCatching { decode(file.readBytes()) }.getOrNull()
+            // Saved earlier, but not the music app's artwork (a compilation's, say)? Look again.
+            if (saved != null && (small == null || sameArtwork(small, saved))) return@withContext Cover(saved, "saved")
+            file.delete()
         }
         // Only bother if we can beat what we have.
         val have = small?.let { maxOf(it.width, it.height) } ?: 0
@@ -52,42 +55,92 @@ object ArtFetcher {
         }
         val candidates = sequence {
             track.artUri?.takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let { yield("app" to it) }
-            itunes(track)?.let { yield("Apple" to it) }
-            deezer(track)?.let { yield("Deezer" to it) }
+            itunes(track).forEach { yield("Apple" to it) }
+            deezer(track).forEach { yield("Deezer" to it) }
         }
-        for ((source, url) in candidates) {
+        for ((source, url) in candidates.distinctBy { it.second }.take(7)) {
             val bmp = runCatching { download(url)?.let(::decode) }.getOrNull() ?: continue
             if (maxOf(bmp.width, bmp.height) <= have) continue
             if (small != null && !sameArtwork(small, bmp)) continue
-            runCatching { file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) } }
-            trim(dir)
+            // Kept on disk only when it's checked against the app's copy, or is the app's own.
+            if (small != null || source == "app") {
+                runCatching { file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) } }
+                trim(dir)
+            }
             return@withContext Cover(bmp, source)
         }
         null
     }
 
-    private fun itunes(t: Track): String? = runCatching {
-        val term = enc("${t.artist.substringBefore(",")} ${LrcLib.cleanTitle(t.title)}")
-        val body = get("https://itunes.apple.com/search?term=$term&entity=song&limit=10") ?: return null
-        val results = JSONObject(body).optJSONArray("results") ?: return null
-        (0 until results.length()).map(results::getJSONObject)
-            .filter { matches(t, it.optString("trackName"), it.optString("artistName"), it.optLong("trackTimeMillis")) }
-            .firstNotNullOfOrNull { it.optString("artworkUrl100").takeIf(String::isNotBlank) }
-            // Apple serves other sizes from the same address pattern.
-            ?.replace("100x100bb", "${MAX_SIDE}x${MAX_SIDE}bb")
-    }.getOrNull()
+    /** A cover the music app gave as an address on the phone (content://...), read directly. Nothing is downloaded. */
+    suspend fun local(context: android.content.Context, uri: String?): Bitmap? = withContext(Dispatchers.IO) {
+        val u = uri?.takeIf { it.startsWith("content://") || it.startsWith("android.resource://") || it.startsWith("file://") }
+            ?: return@withContext null
+        runCatching {
+            context.contentResolver.openInputStream(android.net.Uri.parse(u))?.use { decode(it.readBytes()) }
+        }.getOrNull()
+    }
 
-    private fun deezer(t: Track): String? = runCatching {
+    /** A rough fingerprint of a cover: tells a new picture from the same one sent again. */
+    fun signature(b: Bitmap): Int = runCatching {
+        val readable = if (b.config == Bitmap.Config.HARDWARE) b.copy(Bitmap.Config.ARGB_8888, false) else b
+        val s = Bitmap.createScaledBitmap(readable, 4, 4, true)
+        val px = IntArray(16).also { s.getPixels(it, 0, 4, 0, 0, 4, 4) }
+        // Coarse (3 bits a channel): the same cover re-sent at another size gives the same number.
+        px.fold(17) { h, c -> h * 31 + (((c shr 21) and 7) shl 6 or (((c shr 13) and 7) shl 3) or ((c shr 5) and 7)) }
+    }.getOrDefault(b.hashCode())
+
+    /**
+     * Famous songs are on many albums (the original, compilations, deluxe
+     * editions...), each with its own artwork. So: a few candidates, the
+     * album the music app names first, then the artist's own albums, then
+     * the rest. Each is still checked against the app's copy.
+     */
+    private fun ranked(t: Track, albums: List<Pair<String, String>>): List<String> {
+        fun norm(s: String) = LrcLib.cleanTitle(s).lowercase().filter(Char::isLetterOrDigit)
+        val album = norm(t.album)
+        val compilation = Regex("(?i)\\b(hits|now that|greatest|best of|collection|karaoke|tribute|anthems|playlist|vol\\.?)\\b")
+        return albums.sortedBy { (_, name) ->
+            val n = norm(name)
+            when {
+                album.isNotEmpty() && n == album -> 0
+                album.isNotEmpty() && n.isNotEmpty() && (n.startsWith(album) || album.startsWith(n)) -> 1
+                !compilation.containsMatchIn(name) -> 2
+                else -> 3
+            }
+        }.map { it.first }.distinct().take(3)
+    }
+
+    private fun itunes(t: Track): List<String> = runCatching {
+        val term = enc("${t.artist.substringBefore(",")} ${LrcLib.cleanTitle(t.title)}")
+        val body = get("https://itunes.apple.com/search?term=$term&media=music&entity=song&limit=25") ?: return emptyList()
+        val results = JSONObject(body).optJSONArray("results") ?: return emptyList()
+        val found = (0 until results.length()).map(results::getJSONObject)
+            .filter { matches(t, it.optString("trackName"), it.optString("artistName"), it.optLong("trackTimeMillis")) }
+            .mapNotNull { r ->
+                r.optString("artworkUrl100").takeIf(String::isNotBlank)?.let {
+                    // Apple serves other sizes from the same address pattern.
+                    it.replace("100x100bb", "${MAX_SIDE}x${MAX_SIDE}bb") to r.optString("collectionName")
+                }
+            }
+        ranked(t, found)
+    }.getOrDefault(emptyList())
+
+    private fun deezer(t: Track): List<String> = runCatching {
         val q = enc("artist:\"${t.artist.substringBefore(",")}\" track:\"${LrcLib.cleanTitle(t.title)}\"")
-        val body = get("https://api.deezer.com/search?q=$q&limit=10") ?: return null
+        val body = get("https://api.deezer.com/search?q=$q&limit=15") ?: return emptyList()
         val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
-        (0 until data.length()).map(data::getJSONObject)
+        val found = (0 until data.length()).map(data::getJSONObject)
             .filter {
                 matches(t, it.optString("title"), it.optJSONObject("artist")?.optString("name").orEmpty(),
                     it.optLong("duration") * 1000)
             }
-            .firstNotNullOfOrNull { it.optJSONObject("album")?.optString("cover_xl")?.takeIf(String::isNotBlank) }
-    }.getOrNull()
+            .mapNotNull { r ->
+                val a = r.optJSONObject("album")
+                a?.optString("cover_xl")?.takeIf(String::isNotBlank)?.let { it to a.optString("title") }
+            }
+        ranked(t, found)
+    }.getOrDefault(emptyList())
 
     /** Same song: similar title and artist, and length within 4 s (when known). */
     private fun matches(t: Track, title: String, artist: String, ms: Long): Boolean {
@@ -166,8 +219,8 @@ object ArtFetcher {
         if (ahead.containsKey(key)) return@withContext
         val t = Track(title, artist, "", 0, null)
         val candidates = sequence {
-            itunes(t)?.let { yield("Apple" to it) }
-            deezer(t)?.let { yield("Deezer" to it) }
+            itunes(t).firstOrNull()?.let { yield("Apple" to it) }
+            deezer(t).firstOrNull()?.let { yield("Deezer" to it) }
         }
         for ((source, url) in candidates) {
             val bmp = runCatching { download(url)?.let(::decode) }.getOrNull() ?: continue
