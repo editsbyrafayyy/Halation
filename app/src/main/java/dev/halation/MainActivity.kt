@@ -11,6 +11,10 @@ import android.graphics.RuntimeShader
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
+import android.content.res.Configuration
+import android.content.Intent
+import android.app.PictureInPictureParams
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -91,15 +95,55 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalTime
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
 class MainActivity : ComponentActivity() {
+    /** A page asked for from outside (an app shortcut): "lyrics", "journal" or "settings". The screen clears it. */
+    val opening = mutableStateOf<String?>(null)
+    /** Shown small, in picture-in-picture. */
+    val inPip = mutableStateOf(false)
+    /** Shrink into picture-in-picture when you leave the app (the setting is on and music is playing). */
+    var pipWanted = false
+        set(v) {
+            if (field == v) return
+            field = v
+            runCatching { setPictureInPictureParams(pipParams()) }
+        }
+
+    private fun pipParams() = PictureInPictureParams.Builder()
+        .setAspectRatio(if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) Rational(4, 3) else Rational(3, 4))
+        .setAutoEnterEnabled(pipWanted)
+        .setSeamlessResizeEnabled(true)
+        .build()
+
+    private fun pageFor(i: Intent?) = when (i?.action) {
+        "dev.halation.LYRICS" -> "lyrics"
+        "dev.halation.JOURNAL" -> "journal"
+        "dev.halation.SETTINGS" -> "settings"
+        else -> null
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        pageFor(intent)?.let { opening.value = it }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip.value = isInPictureInPictureMode
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        opening.value = pageFor(intent)
 
         val agsl = resources.openRawResource(R.raw.rain).bufferedReader().use { it.readText() }
         val fallbackCover = BitmapFactory.decodeResource(resources, R.drawable.cover_night)
@@ -156,6 +200,22 @@ private fun toneAt(time: LocalTime?, out: FloatArray) {
     for (k in 0..2) out[k] = TONES[i][k] + (TONES[i + 1][k] - TONES[i][k]) * f
 }
 
+/**
+ * Where the lyrics go across the screen: (left edge, width). Portrait: the
+ * whole width. Landscape: beside the cover, or centred, never wider than the
+ * screen is tall (so the text stays the size it is in portrait).
+ */
+private fun lyricColumn(w: Int, h: Int, besideCover: Boolean): Pair<Float, Int> {
+    if (w <= h) return 0f to w
+    return if (besideCover) {
+        val cw = minOf(w * 0.46f, h.toFloat())
+        (w * 0.5f + (w * 0.46f - cw) / 2f) to cw.toInt()
+    } else {
+        val cw = minOf(w * 0.64f, h.toFloat())
+        ((w - cw) / 2f) to cw.toInt()
+    }
+}
+
 /** What the sync editor was opened for. */
 private class SyncJob(val track: Track, val lines: List<String>, val mine: Boolean, val publishable: Boolean)
 
@@ -210,6 +270,10 @@ private const val ARMED_MS = 4000L
 
 @Composable
 fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, dream: Boolean = false) {
+    val host = LocalContext.current as? MainActivity
+    // Picture-in-picture and the screen saver: just the glass, no buttons or notes.
+    val pip = host?.inPip?.value == true
+    val bare = dream || pip
     val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
@@ -437,10 +501,15 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         val start = lineFor(sc, key)
         val pr = poster
         val inPoster = posterLayout && pr != null
+        val col = lyricColumn(w, h, inPoster)
+        val stacked = inPoster && w <= h  // portrait: lyrics under the poster (landscape: beside it)
         value = withContext(Dispatchers.Default) {
-            val focus = if (inPoster) maxOf(h * 0.45f, pr!!.bottom + h * 0.14f) else h * 0.45f
-            val cardTop = if (inPoster) pr!!.bottom + h * 0.04f else null
-            val s = LyricSheet(sc.lines, w, h, lyricFace, lyricWeight, sc.loop, settings.textScale, focus, cardTop, settings.leftAlign)
+            val focus = if (stacked) maxOf(h * 0.45f, pr!!.bottom + h * 0.14f) else h * if (w > h) 0.5f else 0.45f
+            val cardTop = if (stacked) pr!!.bottom + h * 0.04f else null
+            val s = LyricSheet(
+                sc.lines, col.second, h, lyricFace, lyricWeight, sc.loop, settings.textScale, focus, cardTop,
+                settings.leftAlign, x0 = col.first,
+            )
             for (k in listOf(start, start + 1, start - 1)) s.prepare(k, front = true)
             for (k in listOf(start + 2, start - 2, start + 3, start - 3)) s.prepare(k, front = false)
             Scene(s, sc, key)
@@ -760,6 +829,12 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
     }
 
     val tilt = rememberTilt()
+    val pulse = rememberMusicPulse(context, settings.musicRain)
+    // "Remove animations" is on in the phone's settings: no tilt parallax.
+    val still = remember {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+    val tiltK = if (still) 0f else 1f
 
     // ---- Frame loop: clock, FPS, springs, wipes, and following the song position ----
     // This is the one place that decides when the glass redraws: the clock
@@ -798,7 +873,8 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                 SystemClock.uptimeMillis() - lastTouch[1] < 400
 
             // Paused, the rain slows to a drift (over a second or two) and picks up again on play.
-            speed += ((if (playingNow) 1f else 0.3f) - speed) * (1f - exp(-real * 1.6f))
+            // (Following the music: loud passages hurry it along a little.)
+            speed += ((if (playingNow) 1f + pulse.level * 0.35f else 0.3f) - speed) * (1f - exp(-real * 1.6f))
             world += real * speed
 
             // Paused and untouched for a while: stop redrawing altogether.
@@ -1059,7 +1135,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
 
     val touch = object : GlassTouch {
         override fun holdable(at: Offset): Int {
-            if (dream || showControls || showTuning || held != null) return -1
+            if (bare || showControls || showTuning || held != null) return -1
             val sc = scene ?: return -1
             if (sc.script.loop || player.track == null || sc.key != player.track?.key) return -1
             val i = sc.sheet.lineAt(shownPos(sc.sheet), at.y)
@@ -1085,7 +1161,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         }
 
         override fun tap(at: Offset) {
-            if (dream) return
+            if (bare) return
             if (held != null) { closeMenu(); return }
             if (showControls) { showControls = false; return }
             if (showTuning) { showTuning = false; return }
@@ -1144,12 +1220,12 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         override fun dragEnd(browsing: Boolean) { if (browsing) returnFromBrowse() }
 
         override fun pinch(zoom: Float) {
-            if (dream || scene == null) return
+            if (bare || scene == null) return
             pinch = zoom.coerceIn(0.8f / settings.textScale, 1.25f / settings.textScale)
         }
 
         override fun pinchEnd(zoom: Float) {
-            if (dream) return
+            if (bare) return
             val target = ((settings.textScale * pinch * 20f).roundToInt() / 20f).coerceIn(0.8f, 1.25f)
             if (abs(target - settings.textScale) < 0.001f) {
                 scope.launch { animate(pinch, 1f, animationSpec = tween(250)) { v, _ -> pinch = v } }
@@ -1182,8 +1258,35 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         onPauseOrDispose { WidgetSync.update(context, widgetTrack, widgetPlaying, widgetLine, fromApp = true) }
     }
 
+    // An app shortcut asked for a page.
+    val opening = host?.opening?.value
+    LaunchedEffect(opening, player.track?.key) {
+        when (opening) {
+            null -> return@LaunchedEffect
+            "journal" -> showJournal = true
+            "settings" -> showTuning = true
+            "lyrics" -> {
+                // Only once this song's lyrics are on the glass (a cold start takes a moment).
+                if (scene?.let { it.key == player.track?.key && !it.script.loop && it.script.lines.size > 1 } != true) {
+                    delay(1500)
+                }
+                showAllLyrics = true
+            }
+        }
+        host.opening.value = null
+    }
+
+    // Picture-in-picture when you leave, if wanted and something is playing.
+    LaunchedEffect(settings.pipOnLeave, player.isPlaying) {
+        host?.pipWanted = settings.pipOnLeave && player.isPlaying && !dream
+    }
+    // Shrinking or growing back: close any open panels.
+    LaunchedEffect(pip) {
+        if (pip) { showControls = false; showTuning = false; held = null }
+    }
+
     // Back closes whatever is open (activity only: the screen saver has no back).
-    if (!dream) {
+    if (!bare) {
         androidx.activity.compose.BackHandler(
             syncing || showJournal || showPicker || showAllLyrics || held != null || showControls || showTuning
         ) {
@@ -1214,6 +1317,20 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                 }
             }
             .pointerInput(Unit) { glassGestures(touchState, edgePx, HOLD_MS) }
+            // Screen readers: the glass reads as the line being sung, and offers what the gestures do.
+            .semantics {
+                contentDescription = currentLine
+                    ?: scene?.script?.status?.let { st -> listOfNotNull(track?.title, st).joinToString(". ") }
+                    ?: track?.let { "${it.title}, ${it.artist}" } ?: "Halation"
+                if (!bare) customActions = listOf(
+                    CustomAccessibilityAction("Show controls") { showControls = true; true },
+                    CustomAccessibilityAction(if (player.isPlaying) "Pause" else "Play") { player.playPause(); true },
+                    CustomAccessibilityAction("Next song") { skip(true); true },
+                    CustomAccessibilityAction("Previous song") { skip(false); true },
+                    CustomAccessibilityAction("All lyrics") { showAllLyrics = true; true },
+                    CustomAccessibilityAction("Settings") { showTuning = true; true },
+                )
+            }
     ) {
         val lookLayer = remember { FloatArray(4) }
         val lookDraw = remember { FloatArray(4) }
@@ -1236,7 +1353,6 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                     motionTick  // read so the layer updates with the springs
                     val s = sc.sheet
                     val p = shownPos(s)
-                    val cx = size.width / 2f
                     val ms = player.positionMs() - currentOffset
                     val old = oldScene
                     lookNow(size.height, lookLayer)
@@ -1274,7 +1390,8 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                             }
                         }
                         // Left-aligned: the text's middle is left of the screen's, and it keeps its left edge as it scales.
-                        val lx = if (i >= 0 && sh.alignedLeft(i)) sh.left + line.textWidth / 2f * k else cx
+                        val mid = sh.centerX
+                        val lx = if (i >= 0 && sh.alignedLeft(i)) sh.left + line.textWidth / 2f * k else mid
                         // Readability: measure the background behind this line.
                         if (ready != null) {
                             bd.measure(lx, cy, line.textWidth / 2f * k, line.textHeight / 2f * k, measured)
@@ -1292,7 +1409,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                         shader.setInputShader(u.text, line.textShader)
                         shader.setInputShader(u.glow, line.glowShader)
                         shader.setInputShader(u.shadow, line.shadowShader)
-                        val ox = if (lx == cx) cx - line.bitmap.width / 2f else lx - (line.pad + line.textWidth / 2f)
+                        val ox = if (lx == mid) mid - line.bitmap.width / 2f else lx - (line.pad + line.textWidth / 2f)
                         shader.setFloatUniform(u.origin, ox, cy - line.bitmap.height / 2f)
                         shader.setFloatUniform(u.size, line.bitmap.width.toFloat(), line.bitmap.height.toFloat())
                         shader.setFloatUniform(u.center, lx, cy)
@@ -1332,13 +1449,14 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                     shader.setFloatUniform("iResolution", size.width, size.height)
                     shader.setFloatUniform("iTime", time)
                     shader.setFloatUniform("weather", weatherNow.weather.id)
-                    shader.setFloatUniform("rainAmount", (rainAmount.value + boost * 0.25f).coerceAtMost(1f))
+                    val music = pulse.level * 0.22f + pulse.hit * 0.12f
+                    shader.setFloatUniform("rainAmount", (rainAmount.value + boost * 0.25f + music).coerceAtMost(1f))
                     shader.setFloatUniform("frost", (frostAmount.value + boost * 0.06f + breath * 0.22f).coerceAtMost(1f))
                     shader.setFloatUniform("defocus", breath)
                     shader.setFloatUniform("flash", flash.value)
                     shader.setFloatUniform("grain", settings.grain)
-                    shader.setFloatUniform("tilt", tilt.x, tilt.y)
-                    shader.setFloatUniform("lean", tilt.lean)
+                    shader.setFloatUniform("tilt", tilt.x * tiltK, tilt.y * tiltK)
+                    shader.setFloatUniform("lean", tilt.lean * tiltK)
                     shader.setFloatUniform("halation", settings.halation)
                     val box = bd.poster
                     if (box != null) shader.setFloatUniform("clearBox", box.left, box.top, box.right, box.bottom)
@@ -1369,9 +1487,9 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
                     }
                     drawIntoCanvas { c ->
                         val nc = c.nativeCanvas
-                        val e = lineEnergy()
-                        previousBackdrop?.draw(nc, size.width, size.height, t, 1f, e, tilt.x, tilt.y)
-                        bd?.draw(nc, size.width, size.height, t, backdropFade.value, e, tilt.x, tilt.y)
+                        val e = maxOf(lineEnergy(), pulse.hit * 0.8f)
+                        previousBackdrop?.draw(nc, size.width, size.height, t, 1f, e, tilt.x * tiltK, tilt.y * tiltK)
+                        bd?.draw(nc, size.width, size.height, t, backdropFade.value, e, tilt.x * tiltK, tilt.y * tiltK)
                         oldScene?.let { o -> o.sheet.drawBehind(nc, oldPos[0], inkAt, lookDraw[0], lookDraw[1], oldBase[2]) }
                         scene?.let { sc -> sc.sheet.drawBehind(nc, shownPos(sc.sheet), inkAt, lookDraw[2], lookDraw[3], pinch) }
                     }
@@ -1379,7 +1497,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         )
 
         val overlay = syncing || showJournal || showAllLyrics || showPicker
-        val dockVisible = track != null && !showControls && !showTuning && !overlay && !dream && held == null
+        val dockVisible = track != null && !showControls && !showTuning && !overlay && !bare && held == null
 
         // The ring that fills while a line is held.
         ringAt?.let { at ->
@@ -1395,12 +1513,12 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         val status = sc?.script?.status
         val card = sc?.sheet?.takeIf { it.cardOnly }  // only the title card: the pill sits under it
         AnimatedVisibility(
-            status != null && player.hasAccess && !showControls && !overlay && held == null,
+            status != null && player.hasAccess && !showControls && !overlay && held == null && !pip,
             enter = fadeIn(tween(500)), exit = fadeOut(tween(250)),
             modifier = if (card != null) {
                 Modifier.align(Alignment.TopCenter).offset {
                     motionTick
-                    IntOffset(0, (card.bottomOf(0) + 18.dp.toPx()).roundToInt())
+                    IntOffset((card.centerX - screen.width / 2f).roundToInt(), (card.bottomOf(0) + 18.dp.toPx()).roundToInt())
                 }
             } else {
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
@@ -1408,7 +1526,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
             },
         ) {
             StatusPill(
-                status.orEmpty(), sc?.script?.action?.takeIf { !dream }?.label, uiFont,
+                status.orEmpty(), sc?.script?.action?.takeIf { !bare }?.label, uiFont,
             ) { sc?.script?.action?.let(::statusAction) }
         }
 
@@ -1423,7 +1541,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
 
         // The last seconds of a song: what's next (above the dock, clear of the status pill).
         AnimatedVisibility(
-            upNext && status == null && armed < 0 && !showControls && !overlay && held == null,
+            upNext && status == null && armed < 0 && !showControls && !overlay && held == null && !bare,
             enter = fadeIn(tween(700)) + slideInVertically(tween(700)) { it / 3 },
             exit = fadeOut(tween(400)),
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
@@ -1440,26 +1558,13 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
             )
         }
 
-        // One-time hint about the gestures.
-        LaunchedEffect(settings.hintShown, player.hasAccess) {
-            if (settings.hintShown || !player.hasAccess) return@LaunchedEffect
-            delay(9000)
-            settings.hintShown = true
-        }
+        // First run (once access is granted): a short tour of the gestures.
         AnimatedVisibility(
-            !settings.hintShown && player.hasAccess && !showControls && !showTuning && !overlay && !dream,
-            enter = fadeIn(tween(800)), exit = fadeOut(tween(800)),
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 24.dp),
+            !settings.hintShown && player.hasAccess && !showControls && !showTuning && !overlay && !bare,
+            enter = fadeIn(tween(800)), exit = fadeOut(tween(400)),
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 24.dp, start = 16.dp, end = 16.dp),
         ) {
-            Text(
-                "Tap the song at the bottom for controls · hold a line for more\n" +
-                    "swipe sideways to wipe the glass · up or down to browse",
-                color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, lineHeight = 18.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+            Tour(uiFont) { settings.hintShown = true }
         }
 
         // The dock: always there while a song plays, fading back when untouched.
@@ -1478,7 +1583,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
 
         // The full controls.
         AnimatedVisibility(
-            showControls && track != null && !overlay && !dream,
+            showControls && track != null && !overlay && !bare,
             enter = fadeIn(tween(180)) + slideInVertically(tween(260)) { it / 8 },
             exit = fadeOut(tween(160)),
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -1570,7 +1675,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
 
         // First run: ask for access.
         AnimatedVisibility(
-            !player.hasAccess && !dream, enter = fadeIn(), exit = fadeOut(),
+            !player.hasAccess && !bare, enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             AccessCard(player, uiFont)
@@ -1578,7 +1683,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
 
         // Settings (the dock's sliders button).
         AnimatedVisibility(
-            showTuning && !overlay && !dream,
+            showTuning && !overlay && !bare,
             enter = fadeIn(tween(200)) + slideInVertically(tween(280)) { it / 3 },
             exit = fadeOut(tween(180)) + slideOutVertically(tween(220)) { it / 4 },
             modifier = Modifier.fillMaxSize(),
@@ -1614,7 +1719,7 @@ fun HalationScreen(agsl: String, fallbackCover: Bitmap, typeface: Typeface, drea
         val lastUndo = remember { mutableStateOf<Undo?>(null) }
         undo?.let { lastUndo.value = it }
         AnimatedVisibility(
-            undo != null && !dream, enter = fadeIn(tween(200)), exit = fadeOut(tween(300)),
+            undo != null && !bare, enter = fadeIn(tween(200)), exit = fadeOut(tween(300)),
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 14.dp),
         ) {
             lastUndo.value?.let { u ->
