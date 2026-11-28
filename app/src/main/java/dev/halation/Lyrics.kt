@@ -144,11 +144,16 @@ class LyricSheet(
     private val cardTop: Float? = null,
     /** Lyrics flush left instead of centred (title cards stay centred). */
     private val leftAlign: Boolean = false,
+    /** Where the column of lyrics starts (screen x); `width` is the column's width. Landscape puts it beside the cover. */
+    private val x0: Float = 0f,
 ) {
     private val textWidth = (width * 0.84f).toInt()
 
+    /** The middle of the lyrics column (screen x). */
+    val centerX = x0 + width / 2f
+
     /** Where left-aligned lines start (screen x). */
-    val left = (width - textWidth) / 2f
+    val left = x0 + (width - textWidth) / 2f
 
     /** Line `i` sits flush left (it pivots on its left edge as it grows and shrinks). */
     fun alignedLeft(i: Int) = leftAlign && !isCard(i)
@@ -416,7 +421,7 @@ class LyricSheet(
                 canvas.scale(s, s)
                 canvas.translate(0f, -layout.height / 2f)
             } else {
-                canvas.translate(width / 2f, y)
+                canvas.translate(centerX, y)
                 canvas.scale(s, s)
                 canvas.translate(-layout.width / 2f, -layout.height / 2f)
             }

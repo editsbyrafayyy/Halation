@@ -283,6 +283,13 @@ class Backdrop(
 
         /** The poster's place on a `w`×`h` screen: centred, in the upper part. */
         fun posterRect(w: Float, h: Float): RectF {
+            if (w > h) {
+                // Landscape: the cover on the left, the lyrics beside it.
+                val side = minOf(h * 0.66f, w * 0.38f)
+                val left = w * 0.25f - side / 2f
+                val top = (h - side) / 2f
+                return RectF(left, top, left + side, top + side)
+            }
             val side = minOf(w * 0.74f, h * 0.36f)  // short, wide screens: keep room for lyrics
             val left = (w - side) / 2f
             val top = h * 0.085f
